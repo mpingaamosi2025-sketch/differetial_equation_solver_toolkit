@@ -1,0 +1,155 @@
+import sympy as sp
+from typing import List, Tuple
+
+from engine.classifier import Classifier
+from engine.parser import Parser
+from models.solution_step import SolutionStep
+
+
+class FirstOrderLinearSolver:
+    """Solves dy/dx + P(x)y = Q(x) with the integrating-factor method."""
+
+    def __init__(self):
+        self.parser = Parser()
+        self.classifier = Classifier()
+        self.x = sp.Symbol("x", real=True)
+        self.y = sp.Function("y")(self.x)
+        self.dy_dx = sp.Symbol("dy/dx")
+
+    def solve(self, eq_str: str) -> Tuple[List[SolutionStep], str, bool]:
+        steps: List[SolutionStep] = []
+
+        try:
+            eq, _, _ = self.parser.parse_equation(eq_str)
+        except ValueError as exc:
+            steps.append(SolutionStep(
+                1, "Parsing Error", eq_str,
+                f"Failed to parse differential equation: {exc}",
+                "Invalid mathematical syntax or unsupported format.",
+                "Parse the equation", "Parsing failed",
+                "SymPy restricted parsing",
+            ))
+            return steps, "Error: Invalid Input", False
+
+        classification = self.classifier.classify(eq)
+        if not classification["is_valid"] or not classification["is_linear"]:
+            steps.append(SolutionStep(
+                1, "Equation Classification", str(eq),
+                "The equation is not in linear first-order form dy/dx + P(x)y = Q(x).",
+                "Determine whether the integrating-factor method applies.",
+                "Test linearity in y", "Not linear",
+                "A linear equation has y and dy/dx only to the first power.",
+            ))
+            return steps, "Unsupported Equation Type (Not Linear)", False
+
+        P_x = classification["P_x"]
+        Q_x = classification["Q_x"]
+        step_number = 1
+
+        steps.append(SolutionStep(
+            step_number, "Standard Linear Form", str(eq),
+            "We identify the coefficient P(x) and the right-hand forcing function Q(x).",
+            "Write the equation in standard linear form before applying the method.",
+            "Rewrite as dy/dx + P(x)y = Q(x)",
+            f"dy/dx + ({P_x})*y = {Q_x}",
+            "Standard form of a first-order linear ODE",
+        ))
+        step_number += 1
+
+        try:
+            P_integral = sp.integrate(P_x, self.x)
+            integrating_factor = sp.exp(P_integral)
+        except Exception as exc:
+            steps.append(SolutionStep(
+                step_number, "Integrating Factor", "IF = exp(integral(P(x), x))",
+                f"Could not calculate P(x)'s integral: {exc}",
+                "Integrate P(x) to obtain the integrating factor.",
+                "Integrate P(x)", "Integration failed",
+                "IF = exp(integral(P(x), x))",
+            ))
+            return steps, "Integration Error", False
+
+        steps.append(SolutionStep(
+            step_number, "Calculate the Integrating Factor",
+            "IF = exp(integral(P(x), x))",
+            f"We integrate P(x) = {P_x} and exponentiate the result.",
+            "Multiplying by IF makes the left side the derivative of y*IF.",
+            f"integral({P_x}, x) = {P_integral}",
+            f"IF = {integrating_factor}",
+            "Integrating factor formula: IF = exp(integral(P(x), x))",
+        ))
+        step_number += 1
+
+        left_product = sp.Mul(self.y, integrating_factor, evaluate=False)
+        right_forcing = sp.simplify(Q_x * integrating_factor)
+
+        steps.append(SolutionStep(
+            step_number, "Multiply and Transform",
+            f"IF*(dy/dx + ({P_x})*y) = IF*({Q_x})",
+            f"Because IF' = IF*P(x), the left side becomes d/dx[y*IF].",
+            "Use the product rule to combine the derivative terms.",
+            f"d/dx[{left_product}] = {right_forcing}",
+            f"d/dx[y*IF] = {right_forcing}",
+            "Product rule and IF' = IF*P(x)",
+        ))
+        step_number += 1
+
+        try:
+            right_integral = sp.integrate(right_forcing, self.x)
+        except Exception as exc:
+            steps.append(SolutionStep(
+                step_number, "Integration", "Integral of Q(x)*IF",
+                f"Could not integrate the right side: {exc}",
+                "Integrate both sides with respect to x.",
+                "Integrate Q(x)*IF", "Integration failed",
+                "The fundamental theorem of calculus",
+            ))
+            return steps, "Integration Error", False
+
+        C = sp.Symbol("C", real=True)
+        steps.append(SolutionStep(
+            step_number, "Integrate Both Sides",
+            f"d/dx[y*IF] = {right_forcing}",
+            f"We integrate Q(x)*IF = {right_forcing} and add C after the antiderivative.",
+            "Integrate both sides and include one arbitrary constant.",
+            f"y*IF = integral({right_forcing}, x) + C",
+            f"y*{integrating_factor} = {right_integral} + C",
+            "Integral of a derivative; integration constant",
+        ))
+        step_number += 1
+
+        general_solution = sp.simplify((right_integral + C) / integrating_factor)
+        general_equation = sp.Equality(self.y, general_solution)
+
+        steps.append(SolutionStep(
+            step_number, "Solve for y",
+            f"y*IF = {right_integral} + C",
+            f"We divide both sides by IF = {integrating_factor}.",
+            "Isolate y to obtain the general explicit solution.",
+            f"y = ({right_integral} + C)/({integrating_factor})",
+            str(general_equation),
+            "Algebraic division",
+        ))
+        step_number += 1
+
+        conditions = self.parser.parse_initial_conditions(eq_str)
+        if conditions:
+            C_values = []
+            for x0, y0 in conditions:
+                equation = sp.Eq(general_solution.subs(self.x, x0), y0)
+                C_values.extend(sp.solve(equation, C))
+            if C_values:
+                C_value = C_values[0]
+                particular_solution = sp.simplify(general_solution.subs(C, C_value))
+                general_equation = sp.Equality(self.y, particular_solution)
+                steps.append(SolutionStep(
+                    step_number, "Apply Initial Condition",
+                    f"y({conditions[0][0]}) = {conditions[0][1]}",
+                    "We substitute the initial value into the general solution and solve for C.",
+                    "Use the initial condition to determine the unique particular solution.",
+                    f"C = {C_value}",
+                    str(general_equation),
+                    "Initial-value problem substitution",
+                ))
+
+        return steps, str(general_equation), True
