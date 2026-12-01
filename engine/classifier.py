@@ -157,25 +157,33 @@ class Classifier:
 
         y_coeff = sp.simplify(residual.coeff(Y))
         remaining = sp.expand(residual - self.dy_dx - y_coeff * Y)
-        terms = remaining.as_ordered_terms()
-        if len(terms) != 1:
+        if not remaining.has(Y):
             return False, None, None, None
 
-        nonlinear_term = terms[0]
-        if not nonlinear_term.has(Y) or nonlinear_term.has(sp.Function):
-            return False, None, None, None
         try:
-            poly = sp.Poly(nonlinear_term, Y)
-            n = sp.Rational(poly.degree())
-        except Exception:
-            n = nonlinear_term.as_powers_dict().get(Y)
-            if n is None:
+            factored_term = sp.factor(remaining, Y)
+            n = factored_term.as_powers_dict().get(Y)
+        except (NotImplementedError, ValueError, TypeError):
+            n = None
+        if n is None:
+            try:
+                poly = sp.Poly(remaining, Y)
+                terms = poly.terms()
+                if len(terms) != 1:
+                    return False, None, None, None
+                n = sp.Rational(terms[0][0][0])
+            except (sp.PolynomialError, ValueError, TypeError):
                 return False, None, None, None
 
         if n == 0 or n == 1 or n.is_number is not True:
             return False, None, None, None
-        coefficient_n = sp.simplify(nonlinear_term / Y**n)
+        coefficient_n = sp.simplify(remaining / Y**n)
         if coefficient_n.has(Y):
+            return False, None, None, None
+        try:
+            if sp.simplify(coefficient_n * Y**n - remaining) != 0:
+                return False, None, None, None
+        except (NotImplementedError, ValueError, TypeError):
             return False, None, None, None
 
         P_x = sp.simplify(y_coeff)

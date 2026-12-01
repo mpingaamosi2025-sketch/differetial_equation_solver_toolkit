@@ -57,8 +57,10 @@ class FirstOrderLinearSolver:
         step_number += 1
 
         try:
-            P_integral = sp.integrate(P_x, self.x)
-            integrating_factor = sp.exp(P_integral)
+            P_integral, integrating_factor = self.calculate_integrating_factor(
+                P_x,
+                self.x,
+            )
         except Exception as exc:
             steps.append(SolutionStep(
                 step_number, "Integrating Factor", "IF = exp(integral(P(x), x))",
@@ -95,7 +97,11 @@ class FirstOrderLinearSolver:
         step_number += 1
 
         try:
-            right_integral = sp.integrate(right_forcing, self.x)
+            right_forcing, right_integral = self.integrate_linear_forcing(
+                Q_x,
+                integrating_factor,
+                self.x,
+            )
         except Exception as exc:
             steps.append(SolutionStep(
                 step_number, "Integration", "Integral of Q(x)*IF",
@@ -153,3 +159,15 @@ class FirstOrderLinearSolver:
                 ))
 
         return steps, str(general_equation), True
+
+    @staticmethod
+    def calculate_integrating_factor(P_x, variable):
+        """Return the antiderivative of P and its integrating factor."""
+        P_integral = sp.integrate(P_x, variable)
+        return P_integral, sp.exp(P_integral)
+
+    @staticmethod
+    def integrate_linear_forcing(Q_x, integrating_factor, variable):
+        """Return the integrating-factor forcing term and its antiderivative."""
+        forcing = sp.simplify(Q_x * integrating_factor)
+        return forcing, sp.integrate(forcing, variable)

@@ -39,14 +39,11 @@ def test_x_only_solution_has_operation_based_derivation():
 
     assert success is True
     assert titles == [
-        "Identify the First-Order ODE",
-        "Recognize x-Only Right-Hand Side",
-        "Rewrite in Differential Form",
+        "Given Equation",
+        "Separate the Variables",
         "Integrate Both Sides",
-        "Evaluate the Integral",
-        "Introduce the Integration Constant",
-        "Present the General Solution",
-        "Verify by Differentiation",
+        "Evaluate the Integrals",
+        "Verify the Solution",
     ]
     assert all(step.operation and step.result and step.mathematical_rule for step in steps)
     assert "cos(x)" in answer

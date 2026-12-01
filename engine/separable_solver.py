@@ -161,59 +161,70 @@ class SeparableSolver:
         return steps, solution_text, True
 
     def _solve_x_only(self, eq_str, equation, integrand, C, steps):
+        steps[0].title = "Given Equation"
+        steps[0].explanation = "Start with the given differential equation."
+        steps[0].operation = steps[0].explanation
+        steps[0].result = str(equation)
+        steps[0].mathematical_rule = "Given differential equation"
         steps.append(self._step(
-            2, "Recognize x-Only Right-Hand Side", f"dy/dx = {integrand}",
-            "The right-hand side depends only on x, so no division by a y-factor is needed.",
-            f"dy = ({integrand}) dx",
-            "Direct integration for y' = f(x)",
-        ))
-        steps.append(self._step(
-            3, "Rewrite in Differential Form", f"dy/dx = {integrand}",
-            "Multiply both sides by dx.",
+            2, "Separate the Variables", f"dy = ({integrand}) dx",
+            "The right-hand side depends only on x, so multiply by dx to write the equation in differential form.",
             f"dy = ({integrand}) dx",
             "Differential form",
         ))
-        steps.append(self._step(
-            4, "Integrate Both Sides", f"dy = ({integrand}) dx",
+        integral_step = self._step(
+            3, "Integrate Both Sides",
+            f"integral(dy) = integral({integrand}, x)",
             "Integrate with respect to the corresponding variable on each side.",
             f"integral(dy) = integral({integrand}, x)",
-            "Antiderivatives",
-        ))
+            "Indefinite integration",
+        )
+        integral_step.rendered_expression = (
+            r"\int \mathrm{d}y = \int "
+            + sp.latex(integrand)
+            + r"\,\mathrm{d}x"
+        )
+        steps.append(integral_step)
         try:
             antiderivative = self._integrate_with_real_log(integrand, self.x)
         except Exception as exc:
             return steps, f"Integration Error: {exc}", False
-        steps.append(self._step(
-            5, "Evaluate the Integral", f"integral({integrand}, x)",
+        general_y = sp.simplify(antiderivative + C)
+        solution = sp.Eq(self.y, general_y, evaluate=False)
+        solution_display = f"y = {antiderivative} + C"
+        evaluation_step = self._step(
+            4, "Evaluate the Integrals", solution_display,
             (
                 "The antiderivative is log(abs(x)); this formula applies on intervals that do not cross x=0."
                 if antiderivative.has(sp.Abs)
-                else "Evaluate the symbolic antiderivative."
+                else "Evaluate the antiderivative and include the arbitrary constant."
             ),
-            f"{antiderivative}",
-            "Symbolic integration",
-        ))
-        general_y = sp.simplify(antiderivative + C)
-        solution = sp.Eq(self.y, general_y, evaluate=False)
-        steps.append(self._step(
-            6, "Introduce the Integration Constant", f"y = {antiderivative}",
-            "Add C because indefinite integration determines a family of solutions.",
-            f"y = {general_y}",
-            "Constant of integration",
-        ))
-        steps.append(self._step(
-            7, "Present the General Solution", str(solution),
-            "The integrated expression gives the general solution.",
             str(solution),
-            "General solution",
-        ))
+            "Symbolic integration and constant of integration",
+        )
+        evaluation_step.rendered_expression = (
+            f"y = {sp.latex(antiderivative)} + C"
+        )
+        steps.append(evaluation_step)
+        derivative_check = sp.Eq(
+            sp.Derivative(general_y, self.x, evaluate=False),
+            integrand,
+            evaluate=False,
+        )
         verified, details = self.verifier.verify(eq_str, str(solution))
-        steps.append(self._step(
-            8, "Verify by Differentiation", str(solution),
-            "Differentiate y(x) and compare the result with the original right-hand side.",
+        verification_step = self._step(
+            5, "Verify the Solution", str(derivative_check),
+            "Differentiate the proposed solution and compare it with the original right-hand side.",
             details,
             "Direct differentiation and substitution",
-        ))
+        )
+        verification_step.rendered_expression = (
+            r"\frac{d}{dx}\left["
+            + sp.latex(general_y)
+            + r"\right] = "
+            + sp.latex(integrand)
+        )
+        steps.append(verification_step)
         if not verified:
             return steps, f"Unverified solution: {solution}. {details}", False
         return steps, str(solution), True

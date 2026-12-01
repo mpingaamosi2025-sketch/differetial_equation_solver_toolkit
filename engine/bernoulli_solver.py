@@ -1,211 +1,531 @@
 import sympy as sp
 from typing import List, Tuple
 
-from engine.parser import Parser
 from engine.classifier import Classifier
+from engine.linear_solver import FirstOrderLinearSolver
+from engine.parser import Parser
+from engine.verifier import Verifier
 from models.solution_step import SolutionStep
 
 
 class BernoulliSolver:
-    """Solves dy/dx + P(x)y = Q(x)y**n using v = y**(1-n)."""
+    """Solve y' + P(x)y = Q(x)y**n by transforming it to a linear ODE."""
 
     def __init__(self):
         self.parser = Parser()
         self.classifier = Classifier()
-        self.x = sp.Symbol("x", real=True)
-        self.y = sp.Function("y")(self.x)
+        self.linear_solver = FirstOrderLinearSolver()
+        self.verifier = Verifier()
+        self.x = self.parser.x
+        self.y = self.parser.y
         self.dy_dx = sp.Symbol("dy/dx")
 
     def solve(self, eq_str: str) -> Tuple[List[SolutionStep], str, bool]:
-        steps: List[SolutionStep] = []
         try:
-            eq, _, _ = self.parser.parse_equation(eq_str)
+            equation, _, _ = self.parser.parse_equation(eq_str)
         except ValueError as exc:
-            steps.append(SolutionStep(
-                1, "Parsing Error", eq_str,
+            return self._failure(
+                eq_str,
+                "Parsing Error",
                 f"Failed to parse differential equation: {exc}",
-                "Invalid mathematical syntax or unsupported format.",
-                "Parse the equation", "Parsing failed",
-                "SymPy restricted parsing",
-            ))
-            return steps, "Error: Invalid Input", False
+                f"Error: {exc}",
+            )
 
-        classification = self.classifier.classify(eq)
-        if not classification["is_valid"] or not classification["is_bernoulli"]:
-            steps.append(SolutionStep(
-                1, "Equation Classification", str(eq),
-                "The equation is not in Bernoulli form dy/dx + P(x)y = Q(x)y^n.",
-                "Check for P(x), Q(x), and a nonlinear exponent n.",
-                "Test Bernoulli structure", "Not Bernoulli",
-                "Bernoulli form requires n != 0 and n != 1.",
-            ))
-            return steps, "Unsupported Equation Type (Not Bernoulli)", False
+        classification = self.classifier.classify(equation)
+        if not classification["is_valid"]:
+            return self._failure(
+                str(equation),
+                "Equation Classification",
+                classification.get("details", "Invalid differential equation."),
+                "Unsupported Equation Type",
+            )
 
-        P_x = classification["P_x"]
-        Q_x = classification["Q_x"]
-        n = classification["n"]
-        step = 1
+        if not classification["is_bernoulli"]:
+            if classification["is_linear"]:
+                return self._solve_linear_special_case(eq_str, equation)
+            return self._failure(
+                str(equation),
+                "Equation Classification",
+                "The equation is not in Bernoulli form "
+                "dy/dx + P(x)y = Q(x)y**n with constant n != 0, 1.",
+                "Unsupported Equation Type (Not Bernoulli)",
+            )
 
-        steps.append(SolutionStep(
-            step, "Identify Bernoulli Form", str(eq),
-            f"We identify P(x) = {P_x}, Q(x) = {Q_x}, and n = {n}.",
-            "Extract the coefficients and exponent from the standard Bernoulli form.",
-            f"P(x)={P_x}, Q(x)={Q_x}, n={n}",
-            f"dy/dx + ({P_x})y = ({Q_x})y**({n})",
-            "Standard Bernoulli form",
-        ))
-        step += 1
+        P_x = classification["bernoulli_P_x"]
+        Q_x = classification["bernoulli_Q_x"]
+        n = classification["bernoulli_n"]
+        if n.is_real is not True or n.is_finite is False:
+            return self._failure(
+                str(equation),
+                "Unsupported Bernoulli Exponent",
+                "The Bernoulli exponent must be a finite real constant.",
+                "Unsupported Bernoulli exponent",
+            )
 
-        v = sp.Symbol("v", real=True)
         exponent = sp.simplify(1 - n)
-        steps.append(SolutionStep(
-            step, "Introduce the Substitution",
-            f"v = y**({exponent})",
-            f"We set v equal to y raised to 1-n = {exponent}.",
-            "Remove the nonlinear y**n term after the equation is divided by y**n.",
-            f"v = y**{exponent}",
-            f"v = y**({exponent})",
-            "Bernoulli substitution",
-        ))
-        step += 1
+        if sp.simplify(exponent) == 0:
+            return self._solve_linear_special_case(eq_str, equation)
 
-        dv_dx = sp.simplify(exponent * sp.Symbol("y", real=True)**(-n) * self.dy_dx)
-        steps.append(SolutionStep(
-            step, "Differentiate the Substitution",
+        v = sp.Function("v")(self.x)
+        C = sp.Symbol("C", real=True)
+        y = self.y
+        y_prime = sp.Derivative(y, self.x, evaluate=False)
+        v_prime = sp.Derivative(v, self.x, evaluate=False)
+        y_symbol = sp.Symbol("y", real=True)
+
+        original_form = sp.Eq(
+            y_prime + P_x * y,
+            Q_x * y**n,
+            evaluate=False,
+        )
+        steps = [
+            self._step(
+                1,
+                "Identify the Bernoulli Equation",
+                str(equation),
+                "The equation has the Bernoulli form y' + P(x)y = Q(x)y^n.",
+                str(original_form),
+                "Recognize the first-order Bernoulli form",
+                sp.latex(original_form),
+            ),
+            self._step(
+                2,
+                "Identify P(x), Q(x), and n",
+                f"P(x) = {P_x}, Q(x) = {Q_x}, n = {n}",
+                "Read the coefficient of y, the forcing function, and the constant exponent from the standard form.",
+                f"P(x) = {P_x}, Q(x) = {Q_x}, n = {n}",
+                "Coefficient and exponent identification",
+                sp.latex(sp.Tuple(P_x, Q_x, n)),
+            ),
+        ]
+
+        substitution = sp.Eq(
+            sp.Symbol("v", real=True),
+            y_symbol**exponent,
+            evaluate=False,
+        )
+        steps.append(self._step(
+            3,
+            "Introduce the Substitution",
             f"v = y**({exponent})",
-            f"Using the chain rule gives dv/dx = {exponent} y**(-n) dy/dx.",
-            "Convert derivatives of y into derivatives of v.",
-            f"d/dx[y**({exponent})]",
-            f"dv/dx = {exponent} y**(-n) dy/dx",
-            "Chain rule",
+            f"Set v = y^(1-n) = y^({exponent}) to remove the nonlinear power of y.",
+            str(substitution),
+            "Bernoulli substitution",
+            sp.latex(substitution),
         ))
-        step += 1
+
+        chain_rule = sp.Eq(
+            v_prime,
+            exponent * y**(-n) * y_prime,
+            evaluate=False,
+        )
+        steps.append(self._step(
+            4,
+            "Differentiate the Substitution",
+            f"v = y**({exponent})",
+            "Apply the chain rule to v = y^(1-n).",
+            str(chain_rule),
+            "Chain rule",
+            sp.latex(chain_rule),
+        ))
+
+        divided_form = sp.Eq(
+            y_prime * y**(-n) + P_x * y**exponent,
+            Q_x,
+            evaluate=False,
+        )
+        domain_note = (
+            "This division is performed only where y != 0; any valid zero solution "
+            "is checked separately."
+        )
+        steps.append(self._step(
+            5,
+            "Divide by y^n",
+            str(divided_form),
+            f"Divide the original equation by y^n. {domain_note}",
+            str(divided_form),
+            "Division by y^n on intervals where y is nonzero",
+            sp.latex(divided_form),
+        ))
 
         P_v = sp.simplify(exponent * P_x)
         Q_v = sp.simplify(exponent * Q_x)
         transformed = sp.Eq(
-            sp.Symbol("dv/dx"),
-            sp.simplify(Q_v - P_v * v),
+            v_prime + P_v * v,
+            Q_v,
+            evaluate=False,
         )
-        steps.append(SolutionStep(
-            step, "Transform into a Linear Equation",
-            f"y**(-n)dy/dx + P(x)y**(1-n) = Q(x)",
-            f"After multiplying by y**(-n), the substitution gives dv/dx + {P_v}v = {Q_v}.",
-            "The nonlinear term becomes linear in v because v = y**(1-n).",
-            f"dv/dx + ({P_v})v = {Q_v}",
+        steps.append(self._step(
+            6,
+            "Obtain the First-Order Linear Equation",
             str(transformed),
-            "Bernoulli substitution and division by y**n",
+            "Use dv/dx = (1-n)y^(-n)dy/dx and v = y^(1-n); the result is linear in v.",
+            str(transformed),
+            "Bernoulli substitution",
+            sp.latex(transformed),
         ))
-        step += 1
 
         try:
-            P_integral = sp.integrate(P_v, self.x)
-            integrating_factor = sp.exp(P_integral)
+            P_integral, integrating_factor = (
+                self.linear_solver.calculate_integrating_factor(
+                    P_v,
+                    self.x,
+                )
+            )
         except Exception as exc:
-            steps.append(SolutionStep(
-                step, "Integrating Factor",
-                "IF = exp(integral(Pv(x), x))",
-                f"Could not calculate the integrating factor: {exc}",
-                "Integrate the coefficient of v.",
-                "Integrate Pv(x)", "Integration failed",
-                "IF = exp(integral(Pv(x), x))",
-            ))
-            return steps, "Integration Error", False
+            return self._integration_failure(
+                steps, "Integrating Factor", exc
+            )
+        if P_integral.has(sp.Integral):
+            return self._integration_failure(
+                steps,
+                "Integrating Factor",
+                "SymPy could not evaluate the integral of (1-n)P(x).",
+            )
+
+        integrating_factor = sp.simplify(integrating_factor)
+        if integrating_factor.has(sp.nan, sp.zoo, sp.oo, -sp.oo):
+            return self._integration_failure(
+                steps, "Integrating Factor", "The integrating factor is undefined."
+            )
+        integrating_factor_step = sp.Eq(
+            sp.Symbol("mu", positive=True),
+            sp.exp(sp.Integral(P_v, self.x)),
+            evaluate=False,
+        )
+        steps.append(self._step(
+            7,
+            "Calculate the Integrating Factor",
+            f"mu = exp(integral({P_v}, x))",
+            f"Integrate (1-n)P(x) = {P_v}; the integrating factor is exp({P_integral}).",
+            f"mu = {integrating_factor}",
+            "Integrating factor mu = exp(integral((1-n)P(x), x))",
+            sp.latex(integrating_factor_step),
+        ))
 
         right_forcing = sp.simplify(Q_v * integrating_factor)
-        steps.append(SolutionStep(
-            step, "Calculate the Integrating Factor",
-            "IF = exp(integral(Pv(x), x))",
-            f"Pv(x) = {P_v}, so the integrating factor is IF = {integrating_factor}.",
-            "Use the integrating-factor formula for dv/dx + Pv(x)v = Qv(x).",
-            f"Pv integral = {P_integral}",
-            f"IF = {integrating_factor}",
-            "Integrating factor formula",
+        product_derivative = sp.Eq(
+            sp.Derivative(integrating_factor * v, self.x, evaluate=False),
+            right_forcing,
+            evaluate=False,
+        )
+        steps.append(self._step(
+            8,
+            "Multiply by the Integrating Factor",
+            str(product_derivative),
+            "Multiplication by mu turns the left side into d(mu*v)/dx by the product rule.",
+            str(product_derivative),
+            "Product rule and mu' = P_v*mu",
+            sp.latex(product_derivative),
         ))
-        step += 1
-
-        steps.append(SolutionStep(
-            step, "Multiply the Linear Equation",
-            f"IF*(dv/dx + ({P_v})v) = IF*({Q_v})",
-            f"The product rule gives d/dx(v*IF) = {right_forcing}.",
-            "Combine the transformed derivative terms.",
-            f"d/dx(v*IF) = {right_forcing}",
-            f"d/dx(v*IF) = {right_forcing}",
-            "Product rule",
-        ))
-        step += 1
 
         try:
-            right_integral = sp.integrate(right_forcing, self.x)
+            right_forcing, right_integral = (
+                self.linear_solver.integrate_linear_forcing(
+                    Q_v,
+                    integrating_factor,
+                    self.x,
+                )
+            )
         except Exception as exc:
-            steps.append(SolutionStep(
-                step, "Integration",
-                f"d/dx(v*IF) = {right_forcing}",
-                f"Could not integrate the right side: {exc}",
-                "Integrate both sides with respect to x.",
-                "Integrate Qv(x)*IF", "Integration failed",
-                "Fundamental theorem of calculus",
-            ))
-            return steps, "Integration Error", False
+            return self._integration_failure(steps, "Integration", exc)
+        if right_integral.has(sp.Integral):
+            return self._integration_failure(
+                steps,
+                "Integration",
+                "SymPy could not evaluate the transformed right-hand integral.",
+            )
 
-        C = sp.Symbol("C", real=True)
+        integrated_equation = sp.Eq(
+            sp.Integral(
+                sp.Derivative(integrating_factor * v, self.x, evaluate=False),
+                self.x,
+            ),
+            sp.Integral(right_forcing, self.x),
+            evaluate=False,
+        )
+        integrated_result = sp.Eq(
+            integrating_factor * v,
+            right_integral + C,
+            evaluate=False,
+        )
+        steps.append(self._step(
+            9,
+            "Integrate Both Sides",
+            str(integrated_equation),
+            "Integrate the product derivative and the transformed forcing function; include one constant of integration.",
+            str(integrated_result),
+            "Indefinite integration",
+            sp.latex(integrated_equation),
+        ))
+
         v_solution = sp.simplify((right_integral + C) / integrating_factor)
-        steps.append(SolutionStep(
-            step, "Integrate and Solve for v",
-            f"v*IF = integral({right_forcing}, x) + C",
-            f"The integral is {right_integral}, so v = ({right_integral} + C)/({integrating_factor}).",
-            "Integrate both sides and isolate v.",
-            f"v*{integrating_factor} = {right_integral} + C",
-            f"v = {v_solution}",
-            "Integration and algebraic division",
+        v_solution_equation = sp.Eq(v, v_solution, evaluate=False)
+        steps.append(self._step(
+            10,
+            "Solve for the Substituted Variable",
+            str(v_solution_equation),
+            "Divide by the nonzero integrating factor to isolate v.",
+            str(v_solution_equation),
+            "Algebraic isolation of v",
+            sp.latex(v_solution_equation),
         ))
-        step += 1
 
-        inverse_exponent = sp.Rational(1, 1) / exponent
-        general_y = sp.simplify(v_solution**inverse_exponent)
-        general_equation = sp.Equality(self.y, general_y)
+        try:
+            general_y = sp.simplify(v_solution ** (sp.Integer(1) / exponent))
+        except (ValueError, TypeError, NotImplementedError) as exc:
+            return self._failure_from_steps(
+                steps,
+                "Back-Substitution Error",
+                f"Could not express y from v = y^(1-n): {exc}",
+                f"Back-substitution Error: {exc}",
+            )
+        general_solution = sp.Eq(y, general_y, evaluate=False)
 
-        steps.append(SolutionStep(
-            step, "Substitute Back",
-            f"v = y**({exponent}), v = {v_solution}",
-            f"Solving y**({exponent}) = v gives y = v**(1/{exponent}).",
-            "Restore the original dependent variable.",
-            f"y = [{v_solution}]**(1/({exponent}))",
-            str(general_equation),
-            "Back-substitution",
-        ))
-        step += 1
+        try:
+            conditions = self.parser.parse_initial_conditions(eq_str)
+        except ValueError as exc:
+            return self._failure_from_steps(
+                steps,
+                "Initial Condition Error",
+                str(exc),
+                f"Initial Condition Error: {exc}",
+            )
 
-        conditions = self.parser.parse_initial_conditions(eq_str)
         if conditions:
-            C_values = []
-            for x0, y0 in conditions:
-                equation = sp.Eq(general_y.subs(self.x, x0), y0)
-                C_values.extend(sp.solve(equation, C))
-            if C_values:
-                C_value = C_values[0]
-                particular_y = sp.simplify(general_y.subs(C, C_value))
-                general_equation = sp.Equality(self.y, particular_y)
-                steps.append(SolutionStep(
-                    step, "Apply Initial Condition",
-                    f"y({conditions[0][0]}) = {conditions[0][1]}",
-                    "We substitute the initial value and solve for C.",
-                    "Use the initial condition to determine the particular solution.",
-                    f"C = {C_value}",
-                    str(general_equation),
+            steps.append(self._step(
+                11,
+                "Substitute Back",
+                self._format_solution(general_solution),
+                f"Recover y from v using y = v^(1/(1-n)) = v^({sp.sstr(1 / exponent)}).",
+                self._format_solution(general_solution),
+                "Back-substitution",
+                sp.latex(general_solution),
+            ))
+            particular_solution, constant, error = self._apply_initial_conditions(
+                general_y,
+                conditions,
+                C,
+            )
+            if error:
+                return self._failure_from_steps(
+                    steps,
+                    "Initial Condition Error",
+                    error,
+                    f"Initial Condition Error: {error}",
+                )
+            general_solution = particular_solution
+            if constant is not None:
+                steps.append(self._step(
+                    12,
+                    "Apply Initial Condition",
+                    f"C = {constant}",
+                    "Substitute the initial value into the transformed general solution and solve for C.",
+                    str(general_solution),
                     "Initial-value substitution",
+                    sp.latex(general_solution),
                 ))
+            else:
+                steps.append(self._step(
+                    12,
+                    "Apply the Zero Initial Condition",
+                    "y(x) = 0",
+                    "The initial value y(a)=0 selects the zero solution, which was excluded when dividing by y^n.",
+                    str(general_solution),
+                    "Check the solution lost by division",
+                    sp.latex(general_solution),
+                ))
+        else:
+            solution_branches = [general_solution]
+            if n.is_positive is True:
+                zero_solution = sp.Eq(y, 0, evaluate=False)
+                solution_branches.append(zero_solution)
+            general_solution = sp.Or(*solution_branches, evaluate=False)
 
-        lost_zero = n.is_positive is True
-        if lost_zero:
-            steps.append(SolutionStep(
-                step + 1, "Special Solution",
-                "y = 0",
-                f"Division by y**n is not valid at y=0; y=0 is an additional solution because n={n}>0.",
-                "Check the solution that may be lost during division.",
-                "Substitute y=0 into the original equation",
-                "y=0 satisfies the equation",
-                "Lost-solution analysis",
+            domain_explanation = (
+                "The explicit branch is valid on real intervals where its powers "
+                "are defined and the substitution is reversible."
+            )
+            if n.is_positive is True:
+                domain_explanation += (
+                    " The additional solution y=0 is retained because division "
+                    "by y^n excluded it."
+                )
+            if not sp.sympify(n).is_integer:
+                domain_explanation += (
+                    " For a non-integer exponent, restrict to intervals satisfying "
+                    "the real-power domain; verification reports any such condition."
+                )
+            steps.append(self._step(
+                11,
+                "Substitute Back",
+                self._format_solution(general_solution),
+                f"Use y = v^(1/(1-n)) = v^({sp.sstr(1 / exponent)}). {domain_explanation}",
+                self._format_solution(general_solution),
+                "Back-substitution and real-domain branch check",
+                sp.latex(general_solution),
             ))
 
-        return steps, str(general_equation), True
+        solution_text = self._format_solution(general_solution)
+        verified, verification_details = self.verifier.verify(eq_str, solution_text)
+        if not verified:
+            return self._failure_from_steps(
+                steps,
+                "Verification Failed",
+                verification_details,
+                f"Unverified solution: {solution_text}. {verification_details}",
+            )
+
+        verification_y = (
+            general_solution.rhs
+            if isinstance(general_solution, sp.Equality)
+            else general_y
+        )
+        verification_equation = sp.Eq(
+            sp.diff(verification_y, self.x) + P_x * verification_y,
+            Q_x * verification_y**n,
+            evaluate=False,
+        )
+        steps.append(self._step(
+            len(steps) + 1,
+            "Verify the Final Solution",
+            str(verification_equation),
+            f"Substitution into the original equation: {verification_details}",
+            solution_text,
+            "Differentiate and substitute into the original Bernoulli equation",
+            sp.latex(verification_equation),
+        ))
+        return steps, solution_text, True
+
+    def _solve_linear_special_case(self, eq_str, equation):
+        steps, solution, success = self.linear_solver.solve(eq_str)
+        prefix = self._step(
+            1,
+            "Reduce to a Linear Equation",
+            str(equation),
+            "The nonlinear coefficient vanishes for n=0 or n=1, so the equation is handled by the existing first-order linear method.",
+            "Use the first-order linear solver.",
+            "Bernoulli special case n=0 or n=1",
+            sp.latex(equation),
+        )
+        if not success:
+            return [prefix] + steps, solution, False
+
+        for index, step in enumerate(steps, start=2):
+            step.step_number = index
+        verified, details = self.verifier.verify(eq_str, solution)
+        steps = [prefix] + steps
+        steps.append(self._step(
+            len(steps) + 1,
+            "Verify the Linear Special Case",
+            solution,
+            f"Check the reduced solution against the original equation: {details}",
+            solution,
+            "Substitute the differentiated solution into the original equation",
+            self._latex_or_fallback(solution),
+        ))
+        if not verified:
+            return steps, f"Unverified solution: {solution}. {details}", False
+        return steps, solution, True
+
+    def _apply_initial_conditions(self, general_y, conditions, constant):
+        if any(y_value == 0 for _, y_value in conditions):
+            if not all(y_value == 0 for _, y_value in conditions):
+                return (
+                    None,
+                    None,
+                    "Initial conditions spanning zero and nonzero values may require "
+                    "a piecewise solution, which this solver does not represent.",
+                )
+            return sp.Eq(self.y, 0, evaluate=False), None, None
+
+        constant_values = []
+        for x_value, y_value in conditions:
+            equation = sp.Eq(general_y.subs(self.x, x_value), y_value)
+            try:
+                constant_values.extend(sp.solve(equation, constant))
+            except (NotImplementedError, ValueError):
+                return None, None, "Could not determine the integration constant."
+        if not constant_values:
+            return None, None, "Could not determine the integration constant."
+
+        selected = sp.simplify(constant_values[0])
+        particular_y = sp.simplify(general_y.subs(constant, selected))
+        if any(
+            sp.simplify(particular_y.subs(self.x, x_value) - y_value) != 0
+            for x_value, y_value in conditions
+        ):
+            return None, None, "The supplied initial conditions are inconsistent."
+        return sp.Eq(self.y, particular_y, evaluate=False), selected, None
+
+    def _integration_failure(self, steps, title, error):
+        details = f"Could not complete the required symbolic integration: {error}"
+        steps.append(self._step(
+            len(steps) + 1,
+            title,
+            "Symbolic integration",
+            details,
+            "Integration failed",
+            "Symbolic integration",
+            None,
+        ))
+        return steps, f"Integration Error: {error}", False
+
+    def _failure(self, expression, title, explanation, answer):
+        return [
+            self._step(
+                1,
+                title,
+                expression,
+                explanation,
+                answer,
+                "Equation validation",
+                None,
+            )
+        ], answer, False
+
+    def _failure_from_steps(self, steps, title, explanation, answer):
+        steps.append(self._step(
+            len(steps) + 1,
+            title,
+            "Solution could not be completed",
+            explanation,
+            answer,
+            "Validation",
+            None,
+        ))
+        return steps, answer, False
+
+    @staticmethod
+    def _latex_or_fallback(expression):
+        try:
+            return sp.latex(sp.sympify(expression, evaluate=False))
+        except (TypeError, ValueError, sp.SympifyError):
+            return None
+
+    @classmethod
+    def _format_solution(cls, solution):
+        if isinstance(solution, sp.Or):
+            return "Or(" + ", ".join(
+                cls._format_solution(branch) for branch in solution.args
+            ) + ")"
+        if isinstance(solution, sp.Equality):
+            return (
+                f"Eq({sp.sstr(solution.lhs)}, "
+                f"{sp.sstr(solution.rhs)})"
+            )
+        return sp.sstr(solution)
+
+    @staticmethod
+    def _step(number, title, expression, explanation, result, rule, latex):
+        return SolutionStep(
+            step_number=number,
+            title=title,
+            expression=str(expression),
+            explanation=explanation,
+            reason=rule,
+            operation=explanation,
+            result=str(result),
+            mathematical_rule=rule,
+            rendered_expression=latex,
+        )

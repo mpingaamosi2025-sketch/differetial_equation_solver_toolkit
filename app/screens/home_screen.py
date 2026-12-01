@@ -1,11 +1,18 @@
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+
 from kivy.uix.screenmanager import Screen
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.textinput import TextInput
 from kivy.uix.button import Button
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.image import Image
+from kivy.clock import Clock
+from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color, Rectangle
 
+from engine.math_renderer import MathRenderer, MathRenderResult
 from engine.separable_solver import SeparableSolver
 from engine.step_generator import StepGenerator
 from engine.verifier import Verifier
@@ -25,6 +32,13 @@ class HomeScreen(Screen):
         self.available_methods = []
         self.selected_method = None
         self.generator = StepGenerator()
+        self.math_renderer = MathRenderer()
+        self._render_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="math-render",
+        )
+        self._step_render_id = 0
+        self._final_render_id = 0
         self.verifier = Verifier()
         self.classifier = Classifier()
         
@@ -126,10 +140,58 @@ class HomeScreen(Screen):
         step_card.add_widget(step_header_row)
 
         step_scroll = ScrollView(size_hint=(1, 1))
-        self.step_content_label = Label(text="Steps will appear here after solving.", font_size=14, color=(0.2, 0.2, 0.2, 1), halign='left', valign='top', size_hint_y=None)
-        self.step_content_label.bind(width=lambda s, w: setattr(s, 'text_size', (w, None)))
-        self.step_content_label.bind(texture_size=lambda s, sz: setattr(s, 'height', sz[1]))
-        step_scroll.add_widget(self.step_content_label)
+        self.step_scroll = step_scroll
+        self.step_content = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=14,
+            padding=(12, 16),
+        )
+        self.step_content.bind(minimum_height=self.step_content.setter("height"))
+        self.step_content_label = Label(
+            text="Steps will appear here after solving.",
+            font_size=15,
+            color=(0.2, 0.2, 0.2, 1),
+            halign="left",
+            valign="top",
+            size_hint_y=None,
+        )
+        self.step_content_label.bind(
+            width=lambda label, width: setattr(label, "text_size", (width, None))
+        )
+        self.step_content_label.bind(
+            texture_size=lambda label, size: setattr(
+                label, "height", max(36, size[1] + 8)
+            )
+        )
+        self.step_equations = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=12,
+        )
+        self.step_equations.bind(
+            minimum_height=self.step_equations.setter("height")
+        )
+        self.step_rule_label = Label(
+            text="",
+            font_size=12,
+            color=(0.36, 0.42, 0.5, 1),
+            halign="left",
+            valign="top",
+            size_hint_y=None,
+        )
+        self.step_rule_label.bind(
+            width=lambda label, width: setattr(label, "text_size", (width, None))
+        )
+        self.step_rule_label.bind(
+            texture_size=lambda label, size: setattr(
+                label, "height", size[1] + 6 if label.text else 0
+            )
+        )
+        self.step_content.add_widget(self.step_content_label)
+        self.step_content.add_widget(self.step_equations)
+        self.step_content.add_widget(self.step_rule_label)
+        step_scroll.add_widget(self.step_content)
         step_card.add_widget(step_scroll)
 
         nav_row = BoxLayout(orientation='horizontal', size_hint_y=None, height=40, spacing=10)
@@ -153,10 +215,41 @@ class HomeScreen(Screen):
         final_card.add_widget(final_title)
 
         final_scroll = ScrollView(size_hint=(1, 1))
-        self.final_content_label = Label(text="Final answer and verification details will appear here.", font_size=13, color=(0.2, 0.3, 0.2, 1), halign='left', valign='top', size_hint_y=None)
-        self.final_content_label.bind(width=lambda s, w: setattr(s, 'text_size', (w, None)))
-        self.final_content_label.bind(texture_size=lambda s, sz: setattr(s, 'height', sz[1]))
-        final_scroll.add_widget(self.final_content_label)
+        self.final_scroll = final_scroll
+        self.final_content = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=8,
+            padding=(8, 8),
+        )
+        self.final_content.bind(minimum_height=self.final_content.setter("height"))
+        self.final_equation = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=8,
+        )
+        self.final_equation.bind(
+            minimum_height=self.final_equation.setter("height")
+        )
+        self.final_content_label = Label(
+            text="Final answer and verification details will appear here.",
+            font_size=13,
+            color=(0.2, 0.3, 0.2, 1),
+            halign="left",
+            valign="top",
+            size_hint_y=None,
+        )
+        self.final_content_label.bind(
+            width=lambda label, width: setattr(label, "text_size", (width, None))
+        )
+        self.final_content_label.bind(
+            texture_size=lambda label, size: setattr(
+                label, "height", max(24, size[1] + 6)
+            )
+        )
+        self.final_content.add_widget(self.final_equation)
+        self.final_content.add_widget(self.final_content_label)
+        final_scroll.add_widget(self.final_content)
         final_card.add_widget(final_scroll)
 
         right_box.add_widget(final_card)
@@ -201,6 +294,10 @@ class HomeScreen(Screen):
         self.step_title_label.text = "Step-by-Step Solution"
         self.step_content_label.text = "Steps will appear here after solving."
         self.final_content_label.text = "Final answer and verification details will appear here."
+        self._step_render_id += 1
+        self._final_render_id += 1
+        self.step_equations.clear_widgets()
+        self.final_equation.clear_widgets()
         self.current_steps = []
         self.current_step_index = 0
         self.available_methods = []
@@ -239,6 +336,8 @@ class HomeScreen(Screen):
             steps, final_ans, success = [], f"Error: {e}", False
         self.current_steps = steps
         self.current_step_index = 0
+        self._final_render_id += 1
+        self.final_equation.clear_widgets()
 
         try:
             parsed_eq, _, _ = self.solver.parser.parse_equation(eq_str)
@@ -263,24 +362,26 @@ class HomeScreen(Screen):
             self.display_current_step()
         else:
             self.step_content_label.text = "No steps generated."
+            self.step_equations.clear_widgets()
+            self.step_rule_label.text = ""
 
         if success:
             is_verif, verif_details = self.verifier.verify(eq_str, final_ans)
             if is_verif:
                 final_display = (
-                    f"General Solution:\n{final_ans}\n\n"
                     f"Verification Status:\nVerified Successfully\n\n"
                     f"Verification Details:\n{verif_details}"
                 )
             else:
                 final_display = (
-                    "The candidate solution was not confirmed and is not being reported as solved.\n\n"
-                    f"Candidate:\n{final_ans}\n\n"
+                    "The candidate shown below was not confirmed and is not being reported as solved.\n\n"
                     f"Verification Details:\n{verif_details}"
                 )
             self.final_content_label.text = final_display
+            self._render_final_answer(final_ans)
         else:
             self.final_content_label.text = f"Could not solve equation.\nFinal Status: {final_ans}"
+            self.final_equation.clear_widgets()
 
     def on_cycle_method(self, instance):
         if not self.available_methods:
@@ -298,15 +399,146 @@ class HomeScreen(Screen):
             return
         step = self.current_steps[self.current_step_index]
         self.step_title_label.text = f"Step {step.step_number} of {len(self.current_steps)}: {step.title}"
-        step_text = (
-            f"Mathematical Expression:\n{step.expression}\n\n"
-            f"Mathematical Operation:\n{step.operation or 'See explanation'}\n\n"
-            f"Result:\n{step.result or 'See expression'}\n\n"
-            f"Mathematical Rule:\n{step.mathematical_rule or 'See reason'}\n\n"
-            f"Explanation:\n{step.explanation}\n\n"
-            f"Reason for Operation:\n{step.reason}"
+        self.step_content_label.text = step.explanation or step.operation
+        self.step_rule_label.text = (
+            f"Rule: {step.mathematical_rule}"
+            if step.mathematical_rule
+            else ""
         )
-        self.step_content_label.text = step_text
+        self.step_equations.clear_widgets()
+        self._step_render_id += 1
+        render_id = self._step_render_id
+        future = self._render_executor.submit(self._render_step_equations, step)
+        future.add_done_callback(
+            lambda completed: Clock.schedule_once(
+                lambda _dt: self._apply_step_render(completed, step, render_id),
+                0,
+            )
+        )
+        self.step_scroll.scroll_y = 1
+
+    def _render_step_equations(self, step):
+        primary = self.math_renderer.render(
+            step.expression,
+            latex=step.rendered_expression,
+        )
+        results = [primary]
+        if step.result and step.result != step.expression:
+            try:
+                result_latex = self.math_renderer.to_latex(step.result)
+            except (TypeError, ValueError, SyntaxError):
+                result_latex = None
+            if result_latex and result_latex != primary.latex:
+                results.append(
+                    self.math_renderer.render(step.result, latex=result_latex)
+                )
+        return results
+
+    def _apply_step_render(self, future, step, render_id):
+        if (
+            render_id != self._step_render_id
+            or not self.current_steps
+            or self.current_steps[self.current_step_index] is not step
+        ):
+            return
+        try:
+            render_results = future.result()
+        except Exception as exc:
+            render_results = [
+                MathRenderResult(
+                    None,
+                    None,
+                    f"Mathematical notation could not be rendered: {exc}\n"
+                    f"Expression: {step.expression}",
+                )
+            ]
+        if render_results and render_results[0].latex:
+            step.rendered_expression = render_results[0].latex
+        self._populate_equation_box(self.step_equations, render_results)
+        self.step_scroll.scroll_y = 1
+
+    def _render_final_answer(self, expression):
+        self._final_render_id += 1
+        render_id = self._final_render_id
+        future = self._render_executor.submit(self.math_renderer.render, expression)
+        future.add_done_callback(
+            lambda completed: Clock.schedule_once(
+                lambda _dt: self._apply_final_render(
+                    completed,
+                    render_id,
+                    expression,
+                ),
+                0,
+            )
+        )
+
+    def _apply_final_render(self, future, render_id, expression):
+        if render_id != self._final_render_id:
+            return
+        try:
+            render_result = future.result()
+        except Exception as exc:
+            render_result = MathRenderResult(
+                None,
+                None,
+                f"Mathematical notation could not be rendered: {exc}\n"
+                f"Expression: {expression}",
+            )
+        self._populate_equation_box(self.final_equation, [render_result])
+        self.final_scroll.scroll_y = 1
+
+    def _populate_equation_box(self, container, results):
+        container.clear_widgets()
+        for result in results:
+            if result.rendered:
+                try:
+                    texture = CoreImage(
+                        BytesIO(result.image_data),
+                        ext="png",
+                    ).texture
+                    image = Image(
+                        texture=texture,
+                        allow_stretch=True,
+                        keep_ratio=True,
+                        size_hint_y=None,
+                        height=72,
+                    )
+                    texture_width, texture_height = texture.size
+
+                    def fit_equation(widget, width, tex_width=texture_width, tex_height=texture_height):
+                        if width > 0 and tex_height:
+                            widget.height = min(
+                                150,
+                                max(48, width * tex_height / tex_width),
+                            )
+
+                    image.bind(width=fit_equation)
+                    container.add_widget(image)
+                    continue
+                except Exception:
+                    fallback_text = (
+                        "Mathematical notation could not be displayed. "
+                        "Showing the expression as text."
+                    )
+            else:
+                fallback_text = result.fallback_text
+            fallback = Label(
+                text=fallback_text,
+                font_size=13,
+                color=(0.36, 0.3, 0.22, 1),
+                halign="center",
+                valign="middle",
+                size_hint_y=None,
+            )
+            fallback.bind(
+                width=lambda label, width: setattr(label, "text_size", (width, None))
+            )
+            fallback.bind(
+                texture_size=lambda label, size: setattr(
+                    label, "height", max(40, size[1] + 8)
+                )
+            )
+            container.add_widget(fallback)
 
     def on_prev_step(self, instance):
         if not self.current_steps:

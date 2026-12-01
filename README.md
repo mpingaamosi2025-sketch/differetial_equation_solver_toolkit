@@ -4,6 +4,7 @@ An offline desktop application built with Python, Kivy, and SymPy that helps stu
 
 ## Main Features
 - **Step-by-Step Derivation**: Generates a complete mathematical solution process with educational explanations and reasons for each operation.
+- **Typeset Mathematical Steps**: Converts SymPy expressions to LaTeX and renders them as transparent, high-resolution equations using Matplotlib MathText. Rasterization runs off the Kivy UI thread, with a readable text fallback for unsupported notation.
 - **Robust Mathematical Engine**: Parses differential equations safely, detects separable equations, separates variables, integrates symbolically, applies integration constants, rearranges to general solutions, and verifies solutions.
 - **First-Order Linear Solver**: Automatically identifies equations of the form dy/dx + P(x)y = Q(x) and solves them with integrating factors.
 - **Bernoulli Solver**: Uses v = y**(1-n) to transform Bernoulli equations into linear equations.
@@ -43,6 +44,7 @@ differential_equation_tutor/
 │   ├── linear_solver.py
 │   ├── bernoulli_solver.py
 │   ├── method_registry.py
+│   ├── math_renderer.py
 │   ├── step_generator.py
 │   └── verifier.py
 │
@@ -57,6 +59,7 @@ differential_equation_tutor/
 │   ├── test_linear_solver.py
 │   ├── test_bernoulli_solver.py
 │   ├── test_step_generator.py
+│   ├── test_math_renderer.py
 │   └── test_verifier.py
 │
 └── assets/
@@ -105,6 +108,10 @@ Run pytest to execute all automated unit tests:
 pytest
 ```
 
+### Mathematical Step Rendering
+
+Solution expressions are converted to LaTeX with SymPy and rendered through Matplotlib MathText into transparent PNG images. This supports common notation such as integrals, derivatives, fractions, powers, roots, Greek symbols, and trigonometric and logarithmic functions. Rendering is presentation-only and runs asynchronously; unsupported LaTeX is shown as plain expression text rather than interrupting the solver.
+
 ## Supported Equation Types
 - **First-Order Separable Ordinary Differential Equations (ODEs)** of the form $dy/dx = f(x)g(y)$ or general implicit separable forms.
 - **First-Order Linear Ordinary Differential Equations (ODEs)** of the form $dy/dx + P(x)y = Q(x)$, solved using the integrating-factor method.
@@ -135,6 +142,11 @@ dy/dx + 2*y = exp(x); y(0)=1
 
 ### Bernoulli Equation Examples
 
+The Bernoulli form is `dy/dx + P(x)*y = Q(x)*y**n`, where `n` is a fixed real
+constant different from 0 and 1. The solver uses `v = y**(1-n)` and then
+solves the resulting first-order linear equation. Write powers with `**` and
+functions such as square roots with explicit calls such as `sqrt(y)`.
+
 ```text
 dy/dx + y = x*y**2
 dy/dx + 2*y = y**2
@@ -142,6 +154,13 @@ dy/dx + x*y = x*y**3
 dy/dx - y = x*y**2
 dy/dx + 3*y = x*y**(1/2)
 ```
+
+For example, `dy/dx + y = x*y**2` uses `v = y**(-1)`. The transformed equation
+is `dv/dx - v = -x`, with integrating factor `exp(-x)`, so
+`v = C*exp(x) + x + 1`. Back-substitution gives
+`y = 1/(C*exp(x) + x + 1)`. Since division by `y**2` excludes `y=0`, the
+complete answer also includes the zero solution. Explicit branches apply only
+on intervals where the expression is real and defined.
 
 ## Example Equations
 1. `dy/dx = 2*x*y`
@@ -155,11 +174,14 @@ dy/dx + 3*y = x*y**(1/2)
 - Other first-order equations are reported as unsupported unless an implemented method applies.
 - Function calls must use parentheses; ambiguous shorthand such as `sinx` is rejected with a syntax hint.
 - The parser does not accept arbitrary Python identifiers, attribute access, imports, or function calls.
-- Bernoulli exponents must be a fixed numeric exponent other than 0 or 1.
-- Fractional exponents require a real-domain branch; lost solutions at y=0 are reported for positive exponents.
+- Bernoulli exponents must be fixed real constants other than 0 or 1; the n=0 and n=1 special cases use the linear solver.
+- Bernoulli equations are solved when the transformed right-hand integral is symbolically evaluable; a closed-form elementary solution is not guaranteed.
+- Fractional exponents require real-valued domain restrictions; valid solutions lost by division (including y=0 for positive exponents) are retained and verified.
+- Nonzero solutions that require piecewise continuation through y=0 are not represented as a general piecewise family; such initial conditions need a separate piecewise-solution method.
 - Higher-order equations, exact equations, and homogeneous equations are not yet supported.
 - Initial-value support accepts `y(a)=b` conditions separated from the equation by a semicolon or comma.
 - Equations with both linear and separable classifications use the separable method in automatic mode to preserve existing behavior.
+- Matplotlib MathText does not implement every LaTeX command; expressions using unsupported notation fall back to readable plain text.
 
 ## Future Development Roadmap
 - Homogeneous equations.
