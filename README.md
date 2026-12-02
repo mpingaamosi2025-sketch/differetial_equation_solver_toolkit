@@ -75,7 +75,7 @@ differential_equation_tutor/
 
 2. Create a Python virtual environment:
    ```powershell
-   python -m venv venv
+   python -m venv .venv
    ```
 
 3. Activate the virtual environment:
