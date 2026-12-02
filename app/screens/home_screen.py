@@ -334,7 +334,7 @@ class HomeScreen(Screen):
                 steps, final_ans, success = self.solver.solve(eq_str)
         except Exception as e:
             steps, final_ans, success = [], f"Error: {e}", False
-        self.current_steps = steps
+        self.current_steps = self.generator.prepare_steps(steps)
         self.current_step_index = 0
         self._final_render_id += 1
         self.final_equation.clear_widgets()
