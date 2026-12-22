@@ -6,6 +6,7 @@ from engine.linear_solver import FirstOrderLinearSolver
 from engine.parser import Parser
 from engine.verifier import Verifier
 from models.solution_step import SolutionStep
+from models.solver_results import FirstOrderResult
 
 
 class BernoulliSolver:
@@ -19,8 +20,43 @@ class BernoulliSolver:
         self.x = self.parser.x
         self.y = self.parser.y
         self.dy_dx = sp.Symbol("dy/dx")
+        self.last_general_solution = None
+        self.last_particular_solution = None
+
+    def solve_detailed(self, eq_str: str) -> FirstOrderResult:
+        """Solve a Bernoulli ODE and return both general and particular solutions."""
+        steps, final_ans, success = self.solve(eq_str)
+        try:
+            eq, _, _ = self.parser.parse_equation(eq_str)
+            classification = self.classifier.classify(eq)
+            eq_type = classification.get("equation_type", "First-Order Bernoulli ODE")
+            conditions = self.parser.parse_initial_conditions(eq_str)
+        except ValueError:
+            eq_type = "Unknown"
+            conditions = []
+
+        verified, verif_details = (False, final_ans)
+        if success:
+            verified, verif_details = self.verifier.verify_with_ic(eq_str, final_ans, conditions)
+
+        return FirstOrderResult(
+            success=success,
+            equation_str=eq_str,
+            equation_type=eq_type,
+            method="Bernoulli Substitution",
+            general_solution=self.last_general_solution or (final_ans if success else ""),
+            particular_solution=self.last_particular_solution,
+            final_solution=final_ans if success else "",
+            verified=verified,
+            verification_details=verif_details,
+            initial_conditions=conditions,
+            steps=steps,
+            error_message="" if success else final_ans,
+        )
 
     def solve(self, eq_str: str) -> Tuple[List[SolutionStep], str, bool]:
+        self.last_general_solution = None
+        self.last_particular_solution = None
         try:
             equation, _, _ = self.parser.parse_equation(eq_str)
         except ValueError as exc:
@@ -281,6 +317,15 @@ class BernoulliSolver:
                 f"Back-substitution Error: {exc}",
             )
         general_solution = sp.Eq(y, general_y, evaluate=False)
+        # Preserve the full general solution (including y=0 branch for n > 0) before applying ICs.
+        full_general_branches = [general_solution]
+        if n.is_positive is True:
+            full_general_branches.append(sp.Eq(y, 0, evaluate=False))
+        self.last_general_solution = self._format_solution(
+            sp.Or(*full_general_branches, evaluate=False)
+            if len(full_general_branches) > 1
+            else general_solution
+        )
 
         try:
             conditions = self.parser.parse_initial_conditions(eq_str)
@@ -315,6 +360,7 @@ class BernoulliSolver:
                     f"Initial Condition Error: {error}",
                 )
             general_solution = particular_solution
+            self.last_particular_solution = self._format_solution(particular_solution)
             if constant is not None:
                 steps.append(self._step(
                     12,
@@ -367,7 +413,9 @@ class BernoulliSolver:
             ))
 
         solution_text = self._format_solution(general_solution)
-        verified, verification_details = self.verifier.verify(eq_str, solution_text)
+        verified, verification_details = self.verifier.verify_with_ic(
+            eq_str, solution_text, conditions
+        )
         if not verified:
             return self._failure_from_steps(
                 steps,
@@ -399,6 +447,8 @@ class BernoulliSolver:
 
     def _solve_linear_special_case(self, eq_str, equation):
         steps, solution, success = self.linear_solver.solve(eq_str)
+        self.last_general_solution = self.linear_solver.last_general_solution
+        self.last_particular_solution = self.linear_solver.last_particular_solution
         prefix = self._step(
             1,
             "Reduce to a Linear Equation",

@@ -60,10 +60,15 @@ class Classifier:
 
             if linear:
                 rhs_expr = sp.expand(Q_x - P_x * self.y)
-            elif str(lhs) == "dy/dx" or derivative_terms or "dy/dx" in str(lhs):
-                rhs_expr = rhs
             else:
-                rhs_expr = lhs
+                # Isolate dy/dx = F(x, y) when possible (handles e.g. 2*dy/dx = x*y or y*dy/dx = x).
+                isolated_rhs = self._isolate_derivative(lhs, rhs)
+                if isolated_rhs is not None:
+                    rhs_expr = isolated_rhs
+                elif str(lhs) == "dy/dx" or derivative_terms or "dy/dx" in str(lhs):
+                    rhs_expr = rhs
+                else:
+                    rhs_expr = lhs
             separable, sep_P, sep_Q = self._test_separability(rhs_expr)
             if separable:
                 result["is_separable"] = True
@@ -125,24 +130,36 @@ class Classifier:
 
         return result
 
+    def _isolate_derivative(self, lhs: sp.Expr, rhs: sp.Expr):
+        """Solve lhs - rhs = 0 linearly for dy/dx, returning F(x, y) or None."""
+        residual = sp.expand(lhs - rhs)
+        if self.dy_dx not in residual.free_symbols:
+            return None
+        d_coeff = sp.simplify(residual.coeff(self.dy_dx))
+        rest = sp.simplify(residual - d_coeff * self.dy_dx)
+        if d_coeff == 0 or rest.has(self.dy_dx) or d_coeff.has(self.dy_dx):
+            return None
+        return sp.simplify(-rest / d_coeff)
+
     def _test_linearity(self, lhs: sp.Expr, rhs: sp.Expr) -> Tuple[bool, sp.Expr, sp.Expr]:
+        """Check whether the ODE can be written in standard linear form dy/dx + P(x)y = Q(x)."""
         residual = sp.expand(lhs - rhs)
         if self.dy_dx not in residual.free_symbols:
             return False, None, None
 
-        expanded = residual
+        # Normalize leading coefficient a(x)*dy/dx -> dy/dx as long as a(x) does not depend on y.
+        derivative_coeff = sp.simplify(residual.coeff(self.dy_dx))
+        if derivative_coeff == 0 or derivative_coeff.has(self.y) or derivative_coeff.has(self.dy_dx):
+            return False, None, None
+
+        expanded = sp.expand(residual / derivative_coeff)
+        if sp.simplify(expanded.coeff(self.dy_dx)) != 1:
+            return False, None, None
+
         y_coeff = sp.simplify(expanded.coeff(self.y))
         remaining = sp.expand(expanded - self.dy_dx - y_coeff * self.y)
 
-        if remaining.has(self.y) or y_coeff.has(self.y):
-            return False, None, None
-        if not y_coeff.free_symbols.isdisjoint({self.y}):
-            return False, None, None
-        if not remaining.free_symbols.isdisjoint({self.y}):
-            return False, None, None
-
-        derivative_coeff = sp.simplify(expanded.coeff(self.dy_dx))
-        if derivative_coeff != 1:
+        if remaining.has(self.y, self.dy_dx) or y_coeff.has(self.y, self.dy_dx):
             return False, None, None
 
         P_x = sp.simplify(y_coeff)
@@ -150,14 +167,21 @@ class Classifier:
         return True, P_x, Q_x
 
     def _test_bernoulli(self, lhs: sp.Expr, rhs: sp.Expr) -> tuple:
+        """Check whether the ODE has Bernoulli form dy/dx + P(x)y = Q(x)y^n with n != 0, 1."""
         Y = sp.Symbol("Y", real=True)
         residual = sp.expand(lhs - rhs).subs(self.y, Y)
         if self.dy_dx not in residual.free_symbols:
             return False, None, None, None
 
+        # Normalize non-unit leading x-only coefficient on dy/dx.
+        derivative_coeff = sp.simplify(residual.coeff(self.dy_dx))
+        if derivative_coeff == 0 or derivative_coeff.has(Y) or derivative_coeff.has(self.dy_dx):
+            return False, None, None, None
+        residual = sp.expand(residual / derivative_coeff)
+
         y_coeff = sp.simplify(residual.coeff(Y))
         remaining = sp.expand(residual - self.dy_dx - y_coeff * Y)
-        if not remaining.has(Y):
+        if not remaining.has(Y) or remaining.has(self.dy_dx):
             return False, None, None, None
 
         try:

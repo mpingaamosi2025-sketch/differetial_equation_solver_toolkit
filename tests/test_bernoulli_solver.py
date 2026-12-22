@@ -53,7 +53,9 @@ def test_classifies_bernoulli_parameters(equation, P_x, Q_x, n):
     assert result["bernoulli_Q_x"] == Q_x
     assert result["bernoulli_n"] == n
     assert "Bernoulli Substitution" in result["methods"]
-    assert "Separation of Variables" in result["methods"]
+    # Only dy/dx + 2*y = y**2 and dy/dx + x*y = x*y**3 are mathematically separable.
+    expected_separable = equation in {"dy/dx + 2*y = y**2", "dy/dx + x*y = x*y**3"}
+    assert ("Separation of Variables" in result["methods"]) is expected_separable
     assert result["default_method"] == "Bernoulli Substitution"
 
 

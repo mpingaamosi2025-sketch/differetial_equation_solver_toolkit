@@ -3,7 +3,9 @@ from typing import List, Tuple
 
 from engine.classifier import Classifier
 from engine.parser import Parser
+from engine.verifier import Verifier
 from models.solution_step import SolutionStep
+from models.solver_results import FirstOrderResult
 
 
 class FirstOrderLinearSolver:
@@ -12,15 +14,52 @@ class FirstOrderLinearSolver:
     def __init__(self):
         self.parser = Parser()
         self.classifier = Classifier()
+        self.verifier = Verifier()
         self.x = sp.Symbol("x", real=True)
         self.y = sp.Function("y")(self.x)
         self.dy_dx = sp.Symbol("dy/dx")
+        self.last_general_solution = None
+        self.last_particular_solution = None
+
+    def solve_detailed(self, eq_str: str) -> FirstOrderResult:
+        """Solve a first-order linear ODE and return both general and particular solutions."""
+        steps, final_ans, success = self.solve(eq_str)
+        try:
+            eq, _, _ = self.parser.parse_equation(eq_str)
+            classification = self.classifier.classify(eq)
+            eq_type = classification.get("equation_type", "First-Order Linear ODE")
+            conditions = self.parser.parse_initial_conditions(eq_str)
+        except ValueError:
+            eq_type = "Unknown"
+            conditions = []
+
+        verified, verif_details = (False, final_ans)
+        if success:
+            verified, verif_details = self.verifier.verify_with_ic(eq_str, final_ans, conditions)
+
+        return FirstOrderResult(
+            success=success,
+            equation_str=eq_str,
+            equation_type=eq_type,
+            method="Integrating Factor Method",
+            general_solution=self.last_general_solution or (final_ans if success else ""),
+            particular_solution=self.last_particular_solution,
+            final_solution=final_ans if success else "",
+            verified=verified,
+            verification_details=verif_details,
+            initial_conditions=conditions,
+            steps=steps,
+            error_message="" if success else final_ans,
+        )
 
     def solve(self, eq_str: str) -> Tuple[List[SolutionStep], str, bool]:
         steps: List[SolutionStep] = []
+        self.last_general_solution = None
+        self.last_particular_solution = None
 
         try:
             eq, _, _ = self.parser.parse_equation(eq_str)
+            conditions = self.parser.parse_initial_conditions(eq_str)
         except ValueError as exc:
             steps.append(SolutionStep(
                 1, "Parsing Error", eq_str,
@@ -29,7 +68,7 @@ class FirstOrderLinearSolver:
                 "Parse the equation", "Parsing failed",
                 "SymPy restricted parsing",
             ))
-            return steps, "Error: Invalid Input", False
+            return steps, f"Error: {exc}", False
 
         classification = self.classifier.classify(eq)
         if not classification["is_valid"] or not classification["is_linear"]:
@@ -126,6 +165,7 @@ class FirstOrderLinearSolver:
 
         general_solution = sp.simplify((right_integral + C) / integrating_factor)
         general_equation = sp.Equality(self.y, general_solution)
+        self.last_general_solution = str(general_equation)
 
         steps.append(SolutionStep(
             step_number, "Solve for y",
@@ -138,25 +178,27 @@ class FirstOrderLinearSolver:
         ))
         step_number += 1
 
-        conditions = self.parser.parse_initial_conditions(eq_str)
         if conditions:
             C_values = []
             for x0, y0 in conditions:
                 equation = sp.Eq(general_solution.subs(self.x, x0), y0)
                 C_values.extend(sp.solve(equation, C))
-            if C_values:
-                C_value = C_values[0]
-                particular_solution = sp.simplify(general_solution.subs(C, C_value))
-                general_equation = sp.Equality(self.y, particular_solution)
-                steps.append(SolutionStep(
-                    step_number, "Apply Initial Condition",
-                    f"y({conditions[0][0]}) = {conditions[0][1]}",
-                    "We substitute the initial value into the general solution and solve for C.",
-                    "Use the initial condition to determine the unique particular solution.",
-                    f"C = {C_value}",
-                    str(general_equation),
-                    "Initial-value problem substitution",
-                ))
+            if not C_values or C_values[0].has(sp.nan, sp.zoo, sp.oo, -sp.oo):
+                return steps, "Initial Condition Error: Could not solve for C from the given condition.", False
+            C_value = sp.simplify(C_values[0])
+            particular_solution = sp.simplify(general_solution.subs(C, C_value))
+            particular_equation = sp.Equality(self.y, particular_solution)
+            self.last_particular_solution = str(particular_equation)
+            general_equation = particular_equation
+            steps.append(SolutionStep(
+                step_number, "Apply Initial Condition",
+                f"y({conditions[0][0]}) = {conditions[0][1]}",
+                "We substitute the initial value into the general solution and solve for C.",
+                "Use the initial condition to determine the unique particular solution.",
+                f"C = {C_value}",
+                str(general_equation),
+                "Initial-value problem substitution",
+            ))
 
         return steps, str(general_equation), True
 

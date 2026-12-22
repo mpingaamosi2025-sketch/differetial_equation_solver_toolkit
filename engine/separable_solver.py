@@ -5,10 +5,11 @@ from engine.classifier import Classifier
 from engine.parser import Parser
 from engine.verifier import Verifier
 from models.solution_step import SolutionStep
+from models.solver_results import FirstOrderResult
 
 
 class SeparableSolver:
-    """Solve first-order equations dy/dx = f(x)g(y), including one-variable cases."""
+    """Solve first-order equations dy/dx = f(x)g(y), including one-variable cases and IVPs."""
 
     def __init__(self):
         self.parser = Parser()
@@ -17,11 +18,47 @@ class SeparableSolver:
         self.x = sp.Symbol("x", real=True)
         self.y = sp.Function("y")(self.x)
         self.Y = sp.Symbol("Y", real=True)
+        self.last_general_solution = None
+        self.last_particular_solution = None
+
+    def solve_detailed(self, eq_str: str) -> FirstOrderResult:
+        """Solve a separable ODE and return a structured result with general and particular solutions."""
+        steps, final_ans, success = self.solve(eq_str)
+        try:
+            equation, _, _ = self.parser.parse_equation(eq_str)
+            classification = self.classifier.classify(equation)
+            eq_type = classification.get("equation_type", "First-Order Separable ODE")
+            conditions = self.parser.parse_initial_conditions(eq_str)
+        except ValueError:
+            eq_type = "Unknown"
+            conditions = []
+
+        verified, verif_details = (False, final_ans)
+        if success:
+            verified, verif_details = self.verifier.verify_with_ic(eq_str, final_ans, conditions)
+
+        return FirstOrderResult(
+            success=success,
+            equation_str=eq_str,
+            equation_type=eq_type,
+            method="Separation of Variables",
+            general_solution=self.last_general_solution or (final_ans if success else ""),
+            particular_solution=self.last_particular_solution,
+            final_solution=final_ans if success else "",
+            verified=verified,
+            verification_details=verif_details,
+            initial_conditions=conditions,
+            steps=steps,
+            error_message="" if success else final_ans,
+        )
 
     def solve(self, eq_str: str) -> Tuple[List[SolutionStep], str, bool]:
         steps: List[SolutionStep] = []
+        self.last_general_solution = None
+        self.last_particular_solution = None
         try:
             equation, _, _ = self.parser.parse_equation(eq_str)
+            conditions = self.parser.parse_initial_conditions(eq_str)
         except ValueError as exc:
             steps.append(SolutionStep(
                 1, "Parsing Error", eq_str,
@@ -58,10 +95,10 @@ class SeparableSolver:
         ))
 
         if P_x == 0 or rhs == 0:
-            return self._solve_zero(eq_str, equation, C, steps)
+            return self._solve_zero(eq_str, equation, C, steps, conditions)
 
         if Q_y == 1 or not Q_y.has(self.Y):
-            return self._solve_x_only(eq_str, equation, P_x, C, steps)
+            return self._solve_x_only(eq_str, equation, P_x, C, steps, conditions)
 
         steps.append(self._step(
             2, "Recognize Separable Factors", f"dy/dx = {rhs}",
@@ -147,8 +184,42 @@ class SeparableSolver:
                 "Substitution into the original ODE before division",
             ))
 
-        solution_text = self._format_solution(general_solution)
-        verified, details = self.verifier.verify(eq_str, solution_text)
+        general_solution_text = self._format_solution(general_solution)
+        self.last_general_solution = general_solution_text
+        solution_text = general_solution_text
+
+        # Apply numeric initial condition y(x0) = y0 when supplied to find the particular solution.
+        if conditions:
+            particular_eq, c_val, ic_error = self._apply_initial_conditions(
+                general_solution,
+                generic_y,
+                implicit,
+                branches,
+                conditions,
+                C,
+                y_symbol,
+            )
+            if ic_error:
+                steps.append(self._step(
+                    len(steps) + 1, "Initial Condition Error", str(conditions),
+                    ic_error, "Could not apply initial condition",
+                    "Initial-value substitution",
+                ))
+                return steps, f"Initial Condition Error: {ic_error}", False
+
+            solution_text = self._format_solution(particular_eq)
+            self.last_particular_solution = solution_text
+            ic_label = ", ".join(f"y({x0}) = {y0}" for x0, y0 in conditions)
+            c_summary = f"C = {c_val}" if c_val is not None else "Singular branch selected"
+            steps.append(self._step(
+                len(steps) + 1, "Apply Initial Condition",
+                f"{ic_label} ({c_summary})",
+                "Substitute the initial condition into the general solution to determine the particular solution.",
+                solution_text,
+                "Initial-value problem substitution",
+            ))
+
+        verified, details = self.verifier.verify_with_ic(eq_str, solution_text, conditions)
         steps.append(self._step(
             len(steps) + 1, "Verify by Differentiation",
             solution_text,
@@ -160,7 +231,7 @@ class SeparableSolver:
             return steps, f"Unverified solution: {solution_text}. {details}", False
         return steps, solution_text, True
 
-    def _solve_x_only(self, eq_str, equation, integrand, C, steps):
+    def _solve_x_only(self, eq_str, equation, integrand, C, steps, conditions=None):
         steps[0].title = "Given Equation"
         steps[0].explanation = "Start with the given differential equation."
         steps[0].operation = steps[0].explanation
@@ -191,6 +262,7 @@ class SeparableSolver:
             return steps, f"Integration Error: {exc}", False
         general_y = sp.simplify(antiderivative + C)
         solution = sp.Eq(self.y, general_y, evaluate=False)
+        self.last_general_solution = str(solution)
         solution_display = f"y = {antiderivative} + C"
         evaluation_step = self._step(
             4, "Evaluate the Integrals", solution_display,
@@ -206,30 +278,53 @@ class SeparableSolver:
             f"y = {sp.latex(antiderivative)} + C"
         )
         steps.append(evaluation_step)
+
+        active_y = general_y
+        active_solution = solution
+        if conditions:
+            x0, y0 = conditions[0]
+            try:
+                c_sols = sp.solve(sp.Eq(general_y.subs(self.x, x0), y0), C)
+            except (NotImplementedError, ValueError):
+                c_sols = []
+            if not c_sols or c_sols[0].has(sp.nan, sp.zoo, sp.oo, -sp.oo):
+                return steps, f"Initial Condition Error: Could not solve for C at y({x0}) = {y0}.", False
+            c_val = sp.simplify(c_sols[0])
+            active_y = sp.simplify(general_y.subs(C, c_val))
+            active_solution = sp.Eq(self.y, active_y, evaluate=False)
+            self.last_particular_solution = str(active_solution)
+            steps.append(self._step(
+                len(steps) + 1, "Apply Initial Condition",
+                f"y({x0}) = {y0}",
+                f"Substitute x = {x0}, y = {y0} into the general solution to obtain C = {c_val}.",
+                str(active_solution),
+                "Initial-value problem substitution",
+            ))
+
         derivative_check = sp.Eq(
-            sp.Derivative(general_y, self.x, evaluate=False),
+            sp.Derivative(active_y, self.x, evaluate=False),
             integrand,
             evaluate=False,
         )
-        verified, details = self.verifier.verify(eq_str, str(solution))
+        verified, details = self.verifier.verify_with_ic(eq_str, str(active_solution), conditions)
         verification_step = self._step(
-            5, "Verify the Solution", str(derivative_check),
+            len(steps) + 1, "Verify the Solution", str(derivative_check),
             "Differentiate the proposed solution and compare it with the original right-hand side.",
             details,
             "Direct differentiation and substitution",
         )
         verification_step.rendered_expression = (
             r"\frac{d}{dx}\left["
-            + sp.latex(general_y)
+            + sp.latex(active_y)
             + r"\right] = "
             + sp.latex(integrand)
         )
         steps.append(verification_step)
         if not verified:
-            return steps, f"Unverified solution: {solution}. {details}", False
-        return steps, str(solution), True
+            return steps, f"Unverified solution: {active_solution}. {details}", False
+        return steps, str(active_solution), True
 
-    def _solve_zero(self, eq_str, equation, C, steps):
+    def _solve_zero(self, eq_str, equation, C, steps, conditions=None):
         steps.append(self._step(
             2, "Recognize the Zero Right-Hand Side", "dy/dx = 0",
             "The derivative is zero, so y is constant on each solution interval.",
@@ -237,6 +332,7 @@ class SeparableSolver:
             "A function with zero derivative on an interval is constant",
         ))
         solution = sp.Eq(self.y, C, evaluate=False)
+        self.last_general_solution = str(solution)
         steps.append(self._step(
             3, "Integrate and Present the General Solution",
             "integral(dy) = integral(0, x)",
@@ -244,16 +340,84 @@ class SeparableSolver:
             str(solution),
             "Indefinite integration",
         ))
-        verified, details = self.verifier.verify(eq_str, str(solution))
+        active_solution = solution
+        if conditions:
+            x0, y0 = conditions[0]
+            active_solution = sp.Eq(self.y, y0, evaluate=False)
+            self.last_particular_solution = str(active_solution)
+            steps.append(self._step(
+                len(steps) + 1, "Apply Initial Condition",
+                f"y({x0}) = {y0}",
+                f"Since y is constant, y({x0}) = {y0} fixes C = {y0}.",
+                str(active_solution),
+                "Initial-value problem substitution",
+            ))
+        verified, details = self.verifier.verify_with_ic(eq_str, str(active_solution), conditions)
         steps.append(self._step(
-            4, "Verify by Differentiation", str(solution),
+            len(steps) + 1, "Verify by Differentiation", str(active_solution),
             "Differentiate the constant solution and substitute it into the equation.",
             details,
             "Direct differentiation and substitution",
         ))
         if not verified:
-            return steps, f"Unverified solution: {solution}. {details}", False
-        return steps, str(solution), True
+            return steps, f"Unverified solution: {active_solution}. {details}", False
+        return steps, str(active_solution), True
+
+    def _apply_initial_conditions(
+        self, general_solution, generic_y, implicit, branches, conditions, C, y_symbol
+    ):
+        """Determine C (or a singular branch) from numeric initial conditions y(x0)=y0."""
+        x0, y0 = conditions[0]
+
+        # Check singular constant branches first (e.g., y = 0 lost during division).
+        for branch in branches[1:]:
+            if isinstance(branch, sp.Equality) and branch.lhs == self.y:
+                if sp.simplify(branch.rhs - y0) == 0:
+                    return branch, None, None
+
+        # Try explicit general branch if available.
+        if generic_y is not None:
+            try:
+                c_values = sp.solve(sp.Eq(generic_y.subs(self.x, x0), y0), C)
+            except (NotImplementedError, ValueError):
+                c_values = []
+            for candidate in c_values:
+                if candidate.has(sp.nan, sp.zoo, sp.oo, -sp.oo):
+                    continue
+                c_val = sp.simplify(candidate)
+                part_y = sp.simplify(generic_y.subs(C, c_val))
+                if all(
+                    sp.simplify(part_y.subs(self.x, xi) - yi) == 0
+                    for xi, yi in conditions
+                ):
+                    return sp.Eq(self.y, part_y, evaluate=False), c_val, None
+
+        # Fall back to substituting into the implicit integrated relation.
+        try:
+            imp_eval = sp.Eq(
+                implicit.lhs.subs({y_symbol: y0, self.x: x0}),
+                implicit.rhs.subs({y_symbol: y0, self.x: x0}),
+            )
+            c_values = sp.solve(imp_eval, C)
+        except (NotImplementedError, ValueError):
+            c_values = []
+        if not c_values:
+            return None, None, f"Could not determine integration constant C for y({x0}) = {y0}."
+        c_val = sp.simplify(c_values[0])
+        part_implicit = sp.Eq(
+            implicit.lhs.subs(y_symbol, self.y),
+            sp.simplify(implicit.rhs.subs(C, c_val)),
+            evaluate=False,
+        )
+        # Attempt to isolate y(x) cleanly for the particular implicit relation.
+        try:
+            solved_part = sp.solve(part_implicit, self.y)
+            for candidate_y in solved_part:
+                if sp.simplify(candidate_y.subs(self.x, x0) - y0) == 0:
+                    return sp.Eq(self.y, sp.simplify(candidate_y), evaluate=False), c_val, None
+        except (NotImplementedError, ValueError):
+            pass
+        return part_implicit, c_val, None
 
     def _singular_branches(self, P_x, Q_y, generic_y, C, y_symbol):
         try:

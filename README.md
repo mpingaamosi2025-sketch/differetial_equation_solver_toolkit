@@ -1,190 +1,137 @@
-# Differential Equation Tutor
+# ODE Solver Toolkit (GSU 07312)
 
-An offline desktop application built with Python, Kivy, and SymPy that helps students solve first-order separable, linear, and Bernoulli differential equations step by step, with detailed mathematical explanations and solution verification.
+A menu-driven Python desktop application (built with **Kivy**, **SymPy**, **NumPy**, **SciPy**, and **Matplotlib**) developed for **Differential Equations (GSU 07312)** at Arusha Technical College. It solves, verifies, and plots first-order ODEs, second-order constant-coefficient ODEs, practical dynamics problems (with custom Euler and RK4 solvers), and Laplace transform initial value problems.
 
-## Main Features
-- **Step-by-Step Derivation**: Generates a complete mathematical solution process with educational explanations and reasons for each operation.
-- **Typeset Mathematical Steps**: Converts SymPy expressions to LaTeX and renders them as transparent, high-resolution equations using Matplotlib MathText. Rasterization runs off the Kivy UI thread, with a readable text fallback for unsupported notation.
-- **Robust Mathematical Engine**: Parses differential equations safely, detects separable equations, separates variables, integrates symbolically, applies integration constants, rearranges to general solutions, and verifies solutions.
-- **First-Order Linear Solver**: Automatically identifies equations of the form dy/dx + P(x)y = Q(x) and solves them with integrating factors.
-- **Bernoulli Solver**: Uses v = y**(1-n) to transform Bernoulli equations into linear equations.
-- **Restricted Math Parser**: Supports common trigonometric, inverse-trigonometric, exponential, logarithmic, hyperbolic, square-root, and absolute-value functions without evaluating arbitrary Python expressions.
-- **Direct Integration**: Solves separable equations whose right-hand side depends only on x, including constants, zero, and integrands such as sin(x) and 1/x.
-- **Interactive Kivy GUI**: Modern desktop interface featuring quick example buttons, equation analysis, step navigation, and final verification.
-- **Comprehensive Test Suite**: Automated unit tests using `pytest` covering parser, classifier, solver, step generator, and verifier.
+---
 
-## Technology Stack
-- **Python 3**
-- **Kivy** (Graphical User Interface)
-- **SymPy** (Symbolic Mathematics)
-- **NumPy & SciPy** (Numerical computations)
-- **Matplotlib** (Visualization support)
-- **Pytest** (Automated testing)
+## Features by Assignment Part
+
+- **Part A — First-Order ODE Solver (`first_order`):**
+  - Classifies and solves **Separable**, **First-Order Linear** (integrating factor), and **Bernoulli** equations, including equations with non-unit leading coefficients on `dy/dx`.
+  - Supports initial conditions `y(x0) = y0` across all three methods, displays **both the general solution and the particular solution**, renders step-by-step LaTeX equations, verifies by substitution (including the initial condition), and exports labelled plots.
+- **Part B — Second-Order ODE Solver (`second_order`):**
+  - Solves constant-coefficient linear equations $a y'' + b y' + c y = f(x)$ with optional initial conditions $y(x_0), y'(x_0)$.
+  - Forms the characteristic equation $a r^2 + b r + c = 0$, computes discriminant $\Delta = b^2 - 4ac$ and roots, identifies **Distinct Real**, **Repeated Real**, or **Complex Conjugate** cases, computes particular integrals for non-homogeneous $f(x)$, verifies by substitution (cross-checked with `sympy.dsolve`), and plots solutions.
+- **Part C — Practical Dynamics & Numerical Solver (`numerical`):**
+  - Featured default model: **Newton's Law of Cooling** ($T(0)=90\,^\circ\text{C}$, $T_{\text{env}}=25\,^\circ\text{C}$, $T(10)=60\,^\circ\text{C}$, target $T(30) \approx 35.15\,^\circ\text{C}$), with **Rate of Mixtures**, **Population Dynamics**, and **Mechanical Vibration** also selectable and editable.
+  - Implements **custom from-scratch Euler and 4th-order Runge-Kutta (RK4)** functions in `engine/numerical_methods.py` (with `scipy.integrate.solve_ivp` used strictly as an independent verification check).
+  - Compares two user-chosen step sizes ($h_1, h_2$), plots analytical, Euler, and RK4 solutions on one labelled graph, tabulates maximum absolute errors, and states the accuracy explanation and real-world meaning.
+- **Part D — Laplace Transform IVP Solver (`laplace`):**
+  - Preloaded with $y'' + 3y' + 2y = 2$, $y(0) = 0$, $y'(0) = 0$ (and editable for unseen demo IVPs).
+  - Displays the transformed $s$-domain equation, $Y(s)$, partial fraction decomposition, inverse Laplace solution $y(t)$, direct substitution verification, long-term behaviour ($\lim_{t \to \infty} y(t)$), and labelled plot over $0 \le t \le 6$.
+- **Part E — Menu-Driven Design, Validation, Testing & Documentation:**
+  - Multi-screen Kivy GUI with a central Main Menu, strict numeric/expression input validation with clear error messages, automated `pytest` suite, and one-click graph & test-table export.
+
+---
 
 ## Project Structure
-```
-differential_equation_tutor/
-│
-├── main.py
-├── requirements.txt
-├── README.md
-│
+
+```text
+.
+├── main.py                        # Main entry point (launches the Kivy GUI)
+├── pytest.ini                     # Pytest configuration (sets pythonpath = .)
+├── requirements.txt               # Python dependencies
+├── README.md                      # Installation, usage, and test documentation
 ├── app/
-│   ├── __init__.py
-│   ├── app.py
+│   ├── app.py                     # ODESolverToolkitApp (ScreenManager with 5 screens)
 │   └── screens/
-│       ├── __init__.py
-│       └── home_screen.py
-│
+│       ├── base_screen.py         # Shared header, cards, scroll labels, PNG texture loader
+│       ├── menu_screen.py         # Main menu selecting Parts A–D
+│       ├── home_screen.py         # Part A: First-Order ODE screen
+│       ├── second_order_screen.py # Part B: Second-Order ODE screen
+│       ├── numerical_screen.py    # Part C: Dynamics & Euler/RK4 screen
+│       └── laplace_screen.py      # Part D: Laplace Transform screen
 ├── engine/
-│   ├── __init__.py
-│   ├── parser.py
-│   ├── classifier.py
-│   ├── separable_solver.py
-│   ├── linear_solver.py
-│   ├── bernoulli_solver.py
-│   ├── method_registry.py
-│   ├── math_renderer.py
-│   ├── step_generator.py
-│   └── verifier.py
-│
+│   ├── parser.py                  # Restricted AST mathematical expression & IC parser
+│   ├── classifier.py              # First-order ODE classifier (separable/linear/Bernoulli)
+│   ├── method_registry.py         # Applicable solving method registry
+│   ├── separable_solver.py        # Part A: Separable ODE & IVP solver
+│   ├── linear_solver.py           # Part A: Linear integrating-factor solver
+│   ├── bernoulli_solver.py        # Part A: Bernoulli substitution solver
+│   ├── second_order_solver.py     # Part B: Constant-coefficient 2nd-order solver
+│   ├── numerical_methods.py       # Part C: Custom Euler & RK4 implementations
+│   ├── dynamics_models.py         # Part C: Cooling, Mixtures, Population, Vibration models
+│   ├── laplace_solver.py          # Part D: Laplace transform & partial-fractions solver
+│   ├── verifier.py                # Direct substitution & IC verifier (1st & 2nd order)
+│   ├── math_renderer.py           # LaTeX MathText renderer for Kivy
+│   ├── step_generator.py          # Step preparation helper
+│   └── plotter.py                 # Labelled Matplotlib graph generator (Agg PNG + 300 DPI save)
 ├── models/
-│   ├── __init__.py
-│   └── solution_step.py
-│
-├── tests/
-│   ├── test_parser.py
-│   ├── test_classifier.py
-│   ├── test_separable_solver.py
-│   ├── test_linear_solver.py
-│   ├── test_bernoulli_solver.py
-│   ├── test_step_generator.py
-│   ├── test_math_renderer.py
-│   └── test_verifier.py
-│
-└── assets/
-    └── icons/
+│   ├── solution_step.py           # SolutionStep model
+│   └── solver_results.py          # Structured result dataclasses for Parts A–D
+├── scripts/
+│   └── generate_outputs.py        # Exports 300-DPI report graphs & outputs/test_table.md
+└── tests/                         # Automated pytest suite covering Parts A–E
 ```
 
-## Installation Instructions (Windows PowerShell)
+---
 
-1. Open PowerShell and navigate to your project directory:
+## Installation (Windows PowerShell)
+
+1. Navigate to the project folder:
    ```powershell
-   cd C:\Projects\differential_equation_tutor
+   cd <path-to-project>
    ```
-
-2. Create a Python virtual environment:
+2. (Recommended) Create and activate a virtual environment:
    ```powershell
    python -m venv venv
-   ```
-
-3. Activate the virtual environment:
-   ```powershell
    .\venv\Scripts\Activate.ps1
    ```
-   *(If prompted about script execution policy, run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process` first)*
-
-4. Upgrade pip and install dependencies:
+3. Install dependencies:
    ```powershell
    python -m pip install --upgrade pip
    pip install -r requirements.txt
    ```
 
+---
+
 ## How to Run the Application
 
-Run the main application entry point:
-```python
-python main.py
-```
-Or with the virtual environment activated:
+Start the menu-driven desktop GUI from the project root:
+
 ```powershell
 python main.py
 ```
 
+### Using the Main Menu
+1. **Part A — First-Order ODE Solver:** Enter an equation (e.g., `dy/dx = 2*x*y` or `dy/dx + 2*y = exp(x)`) and optional initial condition (e.g., `y(0)=1`), then click **Solve**. Use **Previous Step / Next Step** to step through the rendered LaTeX derivation, **Method** to switch methods when multiple apply, and **Save Graph** to export a plot.
+2. **Part B — Second-Order ODE Solver:** Enter numeric coefficients `a`, `b`, `c`, forcing function `f(x)`, and optional initial conditions `x0`, `y(x0)`, `y'(x0)`, then click **Solve** (or click any preset button).
+3. **Part C — Practical Dynamics & Numerical Solver:** Opens with **Newton's Law of Cooling** preloaded. Edit any parameter or step sizes `h1`, `h2` (or switch to Rate of Mixtures, Population Dynamics, or Mechanical Vibration) and click **Solve & Compare (Euler + RK4)**. Click **Save Graph PNG** to save a 300-DPI labelled graph.
+4. **Part D — Laplace Transform IVP Solver:** Opens with `y'' + 3y' + 2y = 2, y(0)=0, y'(0)=0` solved and plotted on `0 <= t <= 6`. Edit coefficients, `f(t)`, initial conditions, or `t_max` to test any unseen equation.
+
+---
+
+## Exporting Report Graphs & Test Table
+
+To export all 300-DPI labelled PNG graphs (`outputs/graphs/`) and regenerate the verification test table (`outputs/test_table.md`) from the command line:
+
+```powershell
+python -m scripts.generate_outputs
+```
+
+*(You can also trigger this from the **Export Report Graphs & Test Table** button at the bottom of the Main Menu.)*
+
+---
+
 ## Running Automated Tests
 
-Run pytest to execute all automated unit tests:
+Run the full test suite from the project root:
+
 ```powershell
 pytest
 ```
 
-### Mathematical Step Rendering
+### Summary Test Table (Part E.iii)
 
-Solution expressions are converted to LaTeX with SymPy and rendered through Matplotlib MathText into transparent PNG images. This supports common notation such as integrals, derivatives, fractions, powers, roots, Greek symbols, and trigonometric and logarithmic functions. Rendering is presentation-only and runs asynchronously; unsupported LaTeX is shown as plain expression text rather than interrupting the solver.
+| # | Module | Input | Expected Answer | Status |
+| :-: | :--- | :--- | :--- | :-: |
+| 1 | Part A (Separable IVP) | `dy/dx = 2*x*y; y(0) = 3` | General: `y = C*exp(x^2)`; Particular: `y = 3*exp(x^2)` | Verified by `pytest` |
+| 2 | Part A (Linear IVP) | `dy/dx + 2*y = exp(x); y(0) = 1` | `y(x) = exp(x)/3 + (2/3)*exp(-2*x)` | Verified by `pytest` |
+| 3 | Part B (Distinct Real) | `y'' - 3y' + 2y = 0; y(0)=1, y'(0)=0` | Roots `2, 1`; `y(x) = 2*exp(x) - exp(2*x)` | Verified by `pytest` |
+| 4 | Part B (Repeated Root) | `y'' + 4y' + 4y = 0` | Repeated root `-2`; `y(x) = (C1 + C2*x)*exp(-2*x)` | Verified by `pytest` |
+| 5 | Part B (Complex Roots) | `y'' + 2y' + 5y = 0; y(0)=1, y'(0)=0` | Roots `-1 +/- 2i`; `y(x) = exp(-x)*(cos(2x) + 0.5*sin(2x))` | Verified by `pytest` |
+| 6 | Part C (Newton's Cooling) | `T(0)=90, T_env=25, T(10)=60, t=30; h1=2, h2=0.5` | `T(30) = 35.1479 deg C`; RK4 error << Euler error | Verified by `pytest` |
+| 7 | Part D (Laplace IVP) | `y'' + 3y' + 2y = 2; y(0)=0, y'(0)=0` | `Y(s)=1/s - 2/(s+1) + 1/(s+2)`; `y(t)=1 - 2e^(-t) + e^(-2t)`; limit `1` | Verified by `pytest` |
+| 8 | Part E (Validation) | Second-order `a = 'abc', b = 3, c = 2` | Rejected cleanly with clear numeric validation error | Verified by `pytest` |
 
-## Supported Equation Types
-- **First-Order Separable Ordinary Differential Equations (ODEs)** of the form $dy/dx = f(x)g(y)$ or general implicit separable forms.
-- **First-Order Linear Ordinary Differential Equations (ODEs)** of the form $dy/dx + P(x)y = Q(x)$, solved using the integrating-factor method.
-- **Bernoulli Ordinary Differential Equations** of the form $dy/dx + P(x)y = Q(x)y^n$, with $n \ne 0,1$, solved using $v=y^{1-n}$.
-- **First-order ODEs with separable right-hand sides** $dy/dx=f(x)g(y)$, including x-only, y-only, constant, and zero right-hand sides.
-
-### Mathematical Input Syntax
-
-Use explicit function-call notation such as `sin(x)`, `sqrt(x)`, `log(x)`, and `sinh(x)`. Supported functions include `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`/`ln`, `sqrt`, `sinh`, `cosh`, `tanh`, and `abs`. The constants `pi`, `E`/`e`, and the integration constant `C` are recognized. Absolute values may also be entered as `|x|`.
-
-Implicit multiplication is accepted where unambiguous (for example, `2x` and `2(x+1)`). Function shorthand such as `sinx` is intentionally rejected; enter `sin(x)` instead.
-
-### Linear Equation Examples
-
-```text
-dy/dx + 2*y = exp(x)
-dy/dx + 3*y = 6
-dy/dx - 2*y = x
-dy/dx + x*y = x
-dy/dx + 2*x*y = x
-```
-
-Initial-value problems can be entered in a single line using a semicolon:
-
-```text
-dy/dx + 2*y = exp(x); y(0)=1
-```
-
-### Bernoulli Equation Examples
-
-The Bernoulli form is `dy/dx + P(x)*y = Q(x)*y**n`, where `n` is a fixed real
-constant different from 0 and 1. The solver uses `v = y**(1-n)` and then
-solves the resulting first-order linear equation. Write powers with `**` and
-functions such as square roots with explicit calls such as `sqrt(y)`.
-
-```text
-dy/dx + y = x*y**2
-dy/dx + 2*y = y**2
-dy/dx + x*y = x*y**3
-dy/dx - y = x*y**2
-dy/dx + 3*y = x*y**(1/2)
-```
-
-For example, `dy/dx + y = x*y**2` uses `v = y**(-1)`. The transformed equation
-is `dv/dx - v = -x`, with integrating factor `exp(-x)`, so
-`v = C*exp(x) + x + 1`. Back-substitution gives
-`y = 1/(C*exp(x) + x + 1)`. Since division by `y**2` excludes `y=0`, the
-complete answer also includes the zero solution. Explicit branches apply only
-on intervals where the expression is real and defined.
-
-## Example Equations
-1. `dy/dx = 2*x*y`
-2. `dy/dx = x/y`
-3. `dy/dx = 3*x**2*y`
-4. `dy/dx = y`
-5. `dy/dx = x*(1+y**2)`
-
-## Current Limitations
-- Supports first-order separable, linear, and Bernoulli equations.
-- Other first-order equations are reported as unsupported unless an implemented method applies.
-- Function calls must use parentheses; ambiguous shorthand such as `sinx` is rejected with a syntax hint.
-- The parser does not accept arbitrary Python identifiers, attribute access, imports, or function calls.
-- Bernoulli exponents must be fixed real constants other than 0 or 1; the n=0 and n=1 special cases use the linear solver.
-- Bernoulli equations are solved when the transformed right-hand integral is symbolically evaluable; a closed-form elementary solution is not guaranteed.
-- Fractional exponents require real-valued domain restrictions; valid solutions lost by division (including y=0 for positive exponents) are retained and verified.
-- Nonzero solutions that require piecewise continuation through y=0 are not represented as a general piecewise family; such initial conditions need a separate piecewise-solution method.
-- Higher-order equations, exact equations, and homogeneous equations are not yet supported.
-- Initial-value support accepts `y(a)=b` conditions separated from the equation by a semicolon or comma.
-- Equations with both linear and separable classifications use the separable method in automatic mode to preserve existing behavior.
-- Matplotlib MathText does not implement every LaTeX command; expressions using unsupported notation fall back to readable plain text.
-
-## Future Development Roadmap
-- Homogeneous equations.
-- Exact differential equations.
-- Second-order linear differential equations.
-- Laplace transforms & numerical ODE solvers.
+See `outputs/test_table.md` for exact recorded program outputs and the Part C maximum error table.

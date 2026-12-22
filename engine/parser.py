@@ -66,7 +66,14 @@ class Parser:
         rhs = self.parse_expression(rhs_text)
         return sp.Eq(lhs, rhs, evaluate=False), self.x, self.y
 
-    def parse_expression(self, expression: str, *, allow_solution: bool = False) -> sp.Expr:
+    def parse_expression(
+        self,
+        expression: str,
+        *,
+        allow_solution: bool = False,
+        var_name: str = "x",
+        allow_dependent: bool = True,
+    ) -> sp.Expr:
         """Parse arithmetic and whitelisted function calls without evaluating Python code."""
         if not isinstance(expression, str) or not expression.strip():
             raise ValueError("Mathematical expression cannot be empty.")
@@ -76,12 +83,12 @@ class Parser:
         normalized = expression.strip().replace("^", "**")
         normalized = self._normalize_absolute_bars(normalized)
         normalized = normalized.replace("dy/dx", self._derivative_token)
-        normalized = self._insert_implicit_multiplication(normalized)
+        normalized = self._insert_implicit_multiplication(normalized, var_name=var_name)
 
         try:
             tree = ast.parse(normalized, mode="eval")
         except SyntaxError as exc:
-            if re.search(r"\b(?:sin|cos|tan|asin|acos|atan|sinh|cosh|tanh)[xy]\b", normalized):
+            if re.search(r"\b(?:sin|cos|tan|asin|acos|atan|sinh|cosh|tanh)[xyt]\b", normalized):
                 raise ValueError(
                     "Function shorthand is ambiguous; use parentheses, for example sin(x)."
                 ) from exc
@@ -90,10 +97,43 @@ class Parser:
         nodes = list(ast.walk(tree))
         if len(nodes) > 128:
             raise ValueError("Mathematical expression is too complex.")
-        result = self._convert_node(tree.body, allow_solution=allow_solution)
+        result = self._convert_node(
+            tree.body,
+            allow_solution=allow_solution,
+            var_name=var_name,
+            allow_dependent=allow_dependent,
+        )
         if result.has(sp.zoo, sp.nan, sp.oo, -sp.oo):
             raise ValueError("Expression is undefined, such as division by zero.")
         return result
+
+    def parse_forcing_expression(self, expression: str, var_name: str = "x") -> sp.Expr:
+        """Safely parse a forcing function f(x) or f(t) containing no dependent y terms."""
+        if not isinstance(expression, str) or not expression.strip():
+            return sp.Integer(0)
+        return self.parse_expression(
+            expression,
+            allow_solution=False,
+            var_name=var_name,
+            allow_dependent=False,
+        )
+
+    def parse_number(self, value_text: str, field_name: str = "Value") -> sp.Expr:
+        """Parse a numeric constant (integer, decimal, fraction, or pi/e expression)."""
+        if not isinstance(value_text, str) or not value_text.strip():
+            raise ValueError(f"{field_name} is required and must be a numeric value.")
+        try:
+            expr = self.parse_expression(
+                value_text.strip(),
+                allow_solution=False,
+                var_name="x",
+                allow_dependent=False,
+            )
+        except ValueError as exc:
+            raise ValueError(f"{field_name} must be a valid number: {exc}") from exc
+        if expr.free_symbols or expr.is_real is False:
+            raise ValueError(f"{field_name} must be a real numeric constant (got {value_text!r}).")
+        return sp.nsimplify(expr) if expr.is_Rational else expr
 
     def _normalize_absolute_bars(self, expression: str) -> str:
         result = []
@@ -108,7 +148,7 @@ class Parser:
             raise ValueError("Absolute-value bars must be paired.")
         return "".join(result)
 
-    def _insert_implicit_multiplication(self, expression: str) -> str:
+    def _insert_implicit_multiplication(self, expression: str, var_name: str = "x") -> str:
         tokens = []
         position = 0
         while position < len(expression):
@@ -118,18 +158,18 @@ class Parser:
             tokens.append(match.group(1))
             position = match.end()
 
+        allowed_identifiers = {var_name, "y", self._derivative_token, "yPrime", "Eq", "Or"}
+        value_identifiers = {var_name, "y", "yPrime"}
         for index, token in enumerate(tokens):
             if token in self._functions and (index + 1 == len(tokens) or tokens[index + 1] != "("):
                 raise ValueError(
-                    f"Function {token} must use parentheses, for example {token}(x)."
+                    f"Function {token} must use parentheses, for example {token}({var_name})."
                 )
             if token not in self._functions and token not in self._constants:
-                if re.fullmatch(r"[A-Za-z_]\w*", token) and token not in {
-                    "x", "y", self._derivative_token, "yPrime", "Eq", "Or"
-                }:
-                    if any(token.startswith(name) and token[len(name):] in {"x", "y"} for name in self._functions):
+                if re.fullmatch(r"[A-Za-z_]\w*", token) and token not in allowed_identifiers:
+                    if any(token.startswith(name) and token[len(name):] in {var_name, "x", "y", "t"} for name in self._functions):
                         raise ValueError(
-                            f"Function shorthand {token!r} is ambiguous; use parentheses, for example sin(x)."
+                            f"Function shorthand {token!r} is ambiguous; use parentheses, for example sin({var_name})."
                         )
                     if token not in self._functions:
                         raise ValueError(f"Unsupported symbol or function {token!r}.")
@@ -142,13 +182,13 @@ class Parser:
                     previous == ")"
                     or previous == self._derivative_token
                     or previous in self._constants
-                    or previous in {"x", "y", "yPrime"}
+                    or previous in value_identifiers
                     or re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", previous)
                 )
                 current_is_value = (
                     token == "("
                     or token in self._constants
-                    or token in {"x", "y", "yPrime"}
+                    or token in value_identifiers
                     or re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", token)
                     or token in self._functions
                 )
@@ -160,18 +200,31 @@ class Parser:
 
         return "".join(output)
 
-    def _convert_node(self, node: ast.AST, *, allow_solution: bool) -> sp.Expr:
+    def _convert_node(
+        self,
+        node: ast.AST,
+        *,
+        allow_solution: bool,
+        var_name: str = "x",
+        allow_dependent: bool = True,
+    ) -> sp.Expr:
+        indep_symbol = self.x if var_name == "x" else sp.Symbol(var_name, real=True)
+
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
                 raise ValueError("Only numeric constants are allowed.")
             return sp.sympify(node.value)
 
         if isinstance(node, ast.Name):
-            if node.id == "x":
-                return self.x
+            if node.id == var_name:
+                return indep_symbol
             if node.id == "y":
+                if not allow_dependent:
+                    raise ValueError(f"Expression should only depend on {var_name}, not y.")
                 return self.y
             if node.id in {"dy/dx", self._derivative_token, "yPrime"}:
+                if not allow_dependent:
+                    raise ValueError("Derivatives are not allowed in this expression.")
                 return sp.Symbol("dy/dx")
             if node.id in self._constants:
                 return self._constants[node.id]
@@ -180,12 +233,27 @@ class Parser:
             raise ValueError(f"Unsupported symbol {node.id!r}.")
 
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            operand = self._convert_node(node.operand, allow_solution=allow_solution)
+            operand = self._convert_node(
+                node.operand,
+                allow_solution=allow_solution,
+                var_name=var_name,
+                allow_dependent=allow_dependent,
+            )
             return operand if isinstance(node.op, ast.UAdd) else -operand
 
         if isinstance(node, ast.BinOp):
-            left = self._convert_node(node.left, allow_solution=allow_solution)
-            right = self._convert_node(node.right, allow_solution=allow_solution)
+            left = self._convert_node(
+                node.left,
+                allow_solution=allow_solution,
+                var_name=var_name,
+                allow_dependent=allow_dependent,
+            )
+            right = self._convert_node(
+                node.right,
+                allow_solution=allow_solution,
+                var_name=var_name,
+                allow_dependent=allow_dependent,
+            )
             if isinstance(node.op, ast.Add):
                 return left + right
             if isinstance(node.op, ast.Sub):
@@ -206,14 +274,24 @@ class Parser:
             name = node.func.id
             if node.keywords:
                 raise ValueError("Keyword arguments are not supported in mathematical functions.")
-            args = [self._convert_node(arg, allow_solution=allow_solution) for arg in node.args]
+            args = [
+                self._convert_node(
+                    arg,
+                    allow_solution=allow_solution,
+                    var_name=var_name,
+                    allow_dependent=allow_dependent,
+                )
+                for arg in node.args
+            ]
             if name in self._functions:
                 if len(args) != 1:
                     raise ValueError(f"Function {name} requires exactly one argument.")
                 return self._functions[name](args[0])
             if name == "y":
-                if len(args) != 1 or args[0] != self.x:
-                    raise ValueError("The dependent variable must be written as y(x).")
+                if not allow_dependent:
+                    raise ValueError(f"Expression should only depend on {var_name}, not y.")
+                if len(args) != 1 or args[0] != indep_symbol:
+                    raise ValueError(f"The dependent variable must be written as y({var_name}).")
                 return self.y
             if allow_solution and name == "Eq" and len(args) == 2:
                 return sp.Eq(args[0], args[1], evaluate=False)
@@ -224,17 +302,36 @@ class Parser:
         raise ValueError("Unsupported mathematical syntax.")
 
     def parse_initial_conditions(self, eq_str: str) -> list:
-        """Parse one or more numeric y(a)=b initial conditions."""
+        """Parse one or more numeric y(a)=b initial conditions separated by ';' or ','."""
+        if not isinstance(eq_str, str) or not eq_str.strip():
+            return []
+
+        # Extract the segment(s) after ';' or a comma-prefixed initial condition.
+        condition_segment = ""
+        if ";" in eq_str:
+            condition_segment = eq_str.split(";", 1)[1]
+        else:
+            comma_match = re.search(r",\s*(y\s*\(.*)", eq_str, re.IGNORECASE)
+            if comma_match:
+                condition_segment = comma_match.group(1)
+            elif re.fullmatch(r"\s*y\s*\([^)]+\)\s*=\s*.+", eq_str, re.IGNORECASE):
+                condition_segment = eq_str
+
+        if not condition_segment.strip():
+            return []
+
         conditions = []
-        matches = re.findall(
-            r"y\s*\(\s*([^)=]+)\s*\)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)",
-            eq_str,
-            re.IGNORECASE,
-        )
-        for x_text, y_text in matches:
-            x_value = self.parse_expression(x_text)
-            y_value = self.parse_expression(y_text)
-            if x_value.has(self.y) or y_value.has(self.y, self.x):
-                raise ValueError("Initial conditions must use numeric values y(a)=b.")
+        for raw_part in re.split(r"[;,]", condition_segment):
+            part = raw_part.strip()
+            if not part:
+                continue
+            match = re.fullmatch(r"y\s*\(\s*([^)=]+)\s*\)\s*=\s*(.+)", part, re.IGNORECASE)
+            if not match:
+                raise ValueError(
+                    f"Invalid initial condition {part!r}. Use numeric form such as y(0)=1."
+                )
+            x_text, y_text = match.group(1).strip(), match.group(2).strip()
+            x_value = self.parse_number(x_text, "Initial x-value")
+            y_value = self.parse_number(y_text, "Initial y-value")
             conditions.append((x_value, y_value))
         return conditions

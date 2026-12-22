@@ -39,6 +39,92 @@ class Verifier:
         except Exception as exc:
             return False, f"Verification inconclusive due to symbolic evaluation error: {exc}"
 
+    def verify_with_ic(
+        self,
+        original_eq_str: str,
+        solution_str: str,
+        conditions=None,
+    ) -> Tuple[bool, str]:
+        """Verify both the ODE identity and any y(x0)=y0 initial conditions."""
+        ode_ok, ode_details = self.verify(original_eq_str, solution_str)
+        if not ode_ok:
+            return False, ode_details
+
+        ic_list = (
+            conditions
+            if conditions is not None
+            else self.parser.parse_initial_conditions(original_eq_str)
+        )
+        if not ic_list:
+            return True, ode_details
+
+        try:
+            solution = self.parser.parse_expression(solution_str, allow_solution=True)
+            branches = solution.args if isinstance(solution, sp.Or) else (solution,)
+            for x0, y0 in ic_list:
+                matched_branch = False
+                for branch in branches:
+                    if not isinstance(branch, sp.Equality):
+                        continue
+                    if branch.lhs == self.y:
+                        val = sp.simplify(branch.rhs.subs(self.x, x0) - y0)
+                    elif branch.rhs == self.y:
+                        val = sp.simplify(branch.lhs.subs(self.x, x0) - y0)
+                    else:
+                        implicit_val = (branch.lhs - branch.rhs).subs(
+                            {self.y: y0, self.x: x0}
+                        )
+                        val = sp.simplify(implicit_val)
+                    if val == 0:
+                        matched_branch = True
+                        break
+                if not matched_branch:
+                    return False, f"ODE verified, but initial condition y({x0}) = {y0} is not satisfied."
+            ic_summary = ", ".join(f"y({x0}) = {y0}" for x0, y0 in ic_list)
+            return True, f"{ode_details} Initial condition(s) satisfied: {ic_summary}."
+        except Exception as exc:
+            return False, f"Initial condition check failed: {exc}"
+
+    def verify_second_order(
+        self,
+        a: sp.Expr,
+        b: sp.Expr,
+        c: sp.Expr,
+        forcing_expr: sp.Expr,
+        solution_expr: sp.Expr,
+        var: sp.Symbol,
+        initial_conditions=None,
+    ) -> Tuple[bool, str]:
+        """Verify a*y'' + b*y' + c*y = f(var) and optional (x0, y0, v0) initial conditions."""
+        try:
+            dy = sp.diff(solution_expr, var)
+            d2y = sp.diff(dy, var)
+            residual = sp.simplify(a * d2y + b * dy + c * solution_expr - forcing_expr)
+            if residual != 0:
+                # Try trigonometric/exponential rewrite before declaring failure.
+                residual = sp.simplify(sp.expand(residual.rewrite(sp.exp)))
+            if residual != 0:
+                return False, f"Substitution failed: a*y'' + b*y' + c*y - f = {residual}."
+
+            if initial_conditions is not None:
+                x0, y0, v0 = initial_conditions
+                if y0 is not None:
+                    y_check = sp.simplify(solution_expr.subs(var, x0) - y0)
+                    if y_check != 0:
+                        return False, f"ODE holds, but y({x0}) = {sp.simplify(solution_expr.subs(var, x0))} != {y0}."
+                if v0 is not None:
+                    dy_check = sp.simplify(dy.subs(var, x0) - v0)
+                    if dy_check != 0:
+                        return False, f"ODE holds, but y'({x0}) = {sp.simplify(dy.subs(var, x0))} != {v0}."
+                return (
+                    True,
+                    f"Verified by substitution: a*y'' + b*y' + c*y = f({var}) and initial conditions at {var}={x0} hold identically.",
+                )
+
+            return True, f"Verified by substitution: a*y'' + b*y' + c*y - f({var}) = 0 identically."
+        except Exception as exc:
+            return False, f"Second-order verification error: {exc}"
+
     def _verify_branch(self, equation_residual: sp.Expr, branch: sp.Expr) -> Tuple[bool, str]:
         if not isinstance(branch, sp.Equality):
             return False, f"Unsupported solution branch: {branch}"

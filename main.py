@@ -1,4 +1,7 @@
-from app.app import DifferentialEquationTutorApp
+"""Entry point for the ODE Solver Toolkit (GSU 07312)."""
 
-if __name__ == '__main__':
-    DifferentialEquationTutorApp().run()
+from app.app import ODESolverToolkitApp
+
+
+if __name__ == "__main__":
+    ODESolverToolkitApp().run()
